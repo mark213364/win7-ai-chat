@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"embed"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,6 +16,9 @@ import (
 	"sync"
 	"time"
 )
+
+//go:embed web/index.html
+var content embed.FS
 
 type Config struct {
 	BaseURL string `json:"base_url"`
@@ -60,9 +64,15 @@ func saveConfig() error {
 func main() {
 	mux := http.NewServeMux()
 
-	// Отдаём интерфейс
+	// Главная страница (вшитая)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		http.ServeFile(w, r, "web/index.html")
+		data, err := content.ReadFile("web/index.html")
+		if err != nil {
+			http.Error(w, "index.html not found", 404)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Write(data)
 	})
 
 	// Получить настройки
@@ -94,7 +104,7 @@ func main() {
 		w.Write([]byte(`{"ok":true}`))
 	})
 
-	// Проксирование запросов к AI (чтобы не светить ключ в браузере)
+	// Прокси к AI
 	mux.HandleFunc("/api/chat", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", 405)
@@ -110,10 +120,13 @@ func main() {
 			return
 		}
 
-		body, _ := io.ReadAll(r.Body)
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
 
-		req, err := http.NewRequest("POST", cfg.BaseURL+"/chat/completions", 
-			io.NopCloser(bytes.NewReader(body)))
+		req, err := http.NewRequest("POST", cfg.BaseURL+"/chat/completions", bytes.NewReader(body))
 		if err != nil {
 			http.Error(w, err.Error(), 500)
 			return
@@ -134,7 +147,6 @@ func main() {
 		io.Copy(w, resp.Body)
 	})
 
-	// Ищем свободный порт
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		log.Fatal(err)
@@ -148,9 +160,8 @@ func main() {
 	fmt.Println("  Для выхода закройте это окно")
 	fmt.Println("=================================")
 
-	// Открываем браузер
 	go func() {
-		time.Sleep(500 * time.Millisecond)
+		time.Sleep(600 * time.Millisecond)
 		openBrowser(url)
 	}()
 
