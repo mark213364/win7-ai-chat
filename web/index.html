@@ -88,7 +88,6 @@
     }
     #message:focus { outline: none; border-color: #3498db; }
 
-    /* Модальное окно настроек */
     #settings-modal {
       display: none;
       position: fixed;
@@ -145,7 +144,6 @@
     <button class="btn" id="sendBtn" onclick="sendMessage()">Отправить</button>
   </div>
 
-  <!-- Настройки -->
   <div id="settings-modal">
     <div class="modal-content">
       <h2>Настройки</h2>
@@ -268,7 +266,9 @@
           const err = data.error || data.message || JSON.stringify(data);
           addSystem('Ошибка: ' + err);
         } else {
-          const reply = data.choices?.[0]?.message?.content || 'Пустой ответ';
+          const reply = data.choices && data.choices[0] && data.choices[0].message
+            ? data.choices[0].message.content
+            : 'Пустой ответ';
           addMessage('assistant', reply);
         }
       } catch (e) {
@@ -279,7 +279,6 @@
       }
     }
 
-    // Enter для отправки
     document.getElementById('message').addEventListener('keydown', function(e) {
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
@@ -287,7 +286,6 @@
       }
     });
 
-    // При старте
     loadConfig();
     addSystem('Добро пожаловать! Сначала зайдите в Настройки и укажите API Key.');
   </script>

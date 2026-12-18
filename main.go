@@ -15,6 +15,8 @@ import (
 	"runtime"
 	"sync"
 	"time"
+
+	"github.com/jchv/go-webview2"
 )
 
 //go:embed web/index.html
@@ -51,7 +53,7 @@ func loadConfig() {
 		}
 		return
 	}
-	json.Unmarshal(data, &config)
+	_ = json.Unmarshal(data, &config)
 }
 
 func saveConfig() error {
@@ -61,10 +63,9 @@ func saveConfig() error {
 	return os.WriteFile(configPath, data, 0644)
 }
 
-func main() {
+func startServer() (string, error) {
 	mux := http.NewServeMux()
 
-	// Главная страница (вшитая)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		data, err := content.ReadFile("web/index.html")
 		if err != nil {
@@ -72,18 +73,16 @@ func main() {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Write(data)
+		_, _ = w.Write(data)
 	})
 
-	// Получить настройки
 	mux.HandleFunc("/api/config", func(w http.ResponseWriter, r *http.Request) {
 		configLock.RLock()
 		defer configLock.RUnlock()
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(config)
+		_ = json.NewEncoder(w).Encode(config)
 	})
 
-	// Сохранить настройки
 	mux.HandleFunc("/api/config/save", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", 405)
@@ -101,10 +100,9 @@ func main() {
 			http.Error(w, err.Error(), 500)
 			return
 		}
-		w.Write([]byte(`{"ok":true}`))
+		_, _ = w.Write([]byte(`{"ok":true}`))
 	})
 
-	// Прокси к AI
 	mux.HandleFunc("/api/chat", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", 405)
@@ -126,7 +124,12 @@ func main() {
 			return
 		}
 
-		req, err := http.NewRequest("POST", cfg.BaseURL+"/chat/completions", bytes.NewReader(body))
+		base := cfg.BaseURL
+		if len(base) > 0 && base[len(base)-1] == '/' {
+			base = base[:len(base)-1]
+		}
+
+		req, err := http.NewRequest("POST", base+"/chat/completions", bytes.NewReader(body))
 		if err != nil {
 			http.Error(w, err.Error(), 500)
 			return
@@ -144,28 +147,21 @@ func main() {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(resp.StatusCode)
-		io.Copy(w, resp.Body)
+		_, _ = io.Copy(w, resp.Body)
 	})
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		log.Fatal(err)
+		return "", err
 	}
 	port := listener.Addr().(*net.TCPAddr).Port
 	url := fmt.Sprintf("http://127.0.0.1:%d", port)
 
-	fmt.Println("=================================")
-	fmt.Println("  Win7 AI Chat запущен")
-	fmt.Println("  Адрес:", url)
-	fmt.Println("  Для выхода закройте это окно")
-	fmt.Println("=================================")
-
 	go func() {
-		time.Sleep(600 * time.Millisecond)
-		openBrowser(url)
+		_ = http.Serve(listener, mux)
 	}()
 
-	log.Fatal(http.Serve(listener, mux))
+	return url, nil
 }
 
 func openBrowser(url string) {
@@ -179,7 +175,41 @@ func openBrowser(url string) {
 		err = exec.Command("xdg-open", url).Start()
 	}
 	if err != nil {
-		fmt.Println("Не удалось открыть браузер автоматически.")
 		fmt.Println("Откройте вручную:", url)
 	}
+}
+
+func main() {
+	url, err := startServer()
+	if err != nil {
+		log.Fatal("Не удалось запустить сервер:", err)
+	}
+
+	// Небольшая пауза, чтобы сервер успел подняться
+	time.Sleep(300 * time.Millisecond)
+
+	w := webview2.NewWithOptions(webview2.WebViewOptions{
+		Debug:     false,
+		AutoFocus: true,
+		WindowOptions: webview2.WindowOptions{
+			Title:  "Win7 AI Chat",
+			Width:  960,
+			Height: 700,
+			Center: true,
+		},
+	})
+
+	if w == nil {
+		fmt.Println("WebView2 не найден.")
+		fmt.Println("На Windows 7 нужен WebView2 Runtime версии 109 (x86).")
+		fmt.Println("Открываю интерфейс в браузере как запасной вариант...")
+		fmt.Println("Адрес:", url)
+		openBrowser(url)
+		// Держим процесс живым
+		select {}
+	}
+
+	defer w.Destroy()
+	w.Navigate(url)
+	w.Run()
 }
