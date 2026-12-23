@@ -117,7 +117,6 @@ type winTrustData struct {
 	URLReference *uint16
 	ProviderFlags uint32
 	UIContext uint32
-	SignatureSettings uintptr
 }
 
 var (
@@ -191,9 +190,12 @@ func verifyAuthenticode(path string) error {
 		RevocationChecks:1, // WTD_REVOKE_WHOLECHAIN
 		UnionChoice:1, // WTD_CHOICE_FILE
 		FileInfo:uintptr(unsafe.Pointer(&fileInfo)),
+		StateAction:1, // WTD_STATEACTION_VERIFY
 		ProviderFlags:0x00001000 | 0x00000080, // cached revocation data; exclude root from revocation
 	}
 	status, _, _ := winVerifyTrust.Call(0, uintptr(unsafe.Pointer(&genericVerifyV2)), uintptr(unsafe.Pointer(&data)))
+	data.StateAction = 2 // WTD_STATEACTION_CLOSE
+	winVerifyTrust.Call(0, uintptr(unsafe.Pointer(&genericVerifyV2)), uintptr(unsafe.Pointer(&data)))
 	if status != 0 { return fmt.Errorf("Authenticode не подтверждён доверенной цепочкой (WinVerifyTrust 0x%08x)", uint32(status)) }
 	return nil
 }
@@ -203,7 +205,9 @@ func hashProgram(path string) (string, error) {
 	if err != nil { return "", err }
 	defer file.Close()
 	h := sha256.New()
-	if _, err := io.Copy(h, io.LimitReader(file, 256*1024*1024+1)); err != nil { return "", err }
+	n, err := io.Copy(h, io.LimitReader(file, 256*1024*1024+1))
+	if err != nil { return "", err }
+	if n > 256*1024*1024 { return "", errors.New("EXE превышает лимит хеширования 256 МиБ") }
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
