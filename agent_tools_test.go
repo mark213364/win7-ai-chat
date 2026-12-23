@@ -1,0 +1,98 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func toolArgs(t *testing.T, value interface{}) string {
+	t.Helper()
+	data, err := json.Marshal(value)
+	if err != nil { t.Fatal(err) }
+	return string(data)
+}
+
+func TestAgentRegistryContainsReadOnlyWindowsTools(t *testing.T) {
+	definitions := availableAgentTools()
+	found := map[string]bool{}
+	for _, definition := range definitions {
+		found[definition.Function.Name] = true
+		if definition.Function.Parameters["additionalProperties"] != false {
+			t.Errorf("%s must reject unknown arguments", definition.Function.Name)
+		}
+	}
+	for _, name := range []string{"calculator", "get_current_time", "list_directory", "read_text_file", "list_processes"} {
+		if !found[name] { t.Errorf("tool %q is not registered", name) }
+	}
+}
+
+func TestReadTextFileTool(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(path, []byte("hello from a local file"), 0600); err != nil { t.Fatal(err) }
+	value, err := executeAgentTool(context.Background(), "read_text_file", toolArgs(t, map[string]string{"path":path}))
+	if err != nil { t.Fatalf("read_text_file failed: %v", err) }
+	result := value.(map[string]interface{})
+	if result["content"] != "hello from a local file" { t.Fatalf("unexpected content: %#v", result["content"]) }
+	if result["bytes"] != len("hello from a local file") { t.Fatalf("unexpected byte count: %#v", result["bytes"]) }
+}
+
+func TestReadTextFileRejectsUnsafeInputs(t *testing.T) {
+	dir := t.TempDir()
+	secret := filepath.Join(dir, ".env")
+	if err := os.WriteFile(secret, []byte("TOKEN=do-not-read"), 0600); err != nil { t.Fatal(err) }
+	if _, err := executeAgentTool(context.Background(), "read_text_file", toolArgs(t, map[string]string{"path":secret})); err == nil {
+		t.Fatal("expected secret file to be blocked")
+	}
+
+	binary := filepath.Join(dir, "binary.dat")
+	if err := os.WriteFile(binary, []byte{0, 1, 2, 3}, 0600); err != nil { t.Fatal(err) }
+	if _, err := executeAgentTool(context.Background(), "read_text_file", toolArgs(t, map[string]string{"path":binary})); err == nil {
+		t.Fatal("expected binary file to be rejected")
+	}
+
+	large := filepath.Join(dir, "large.txt")
+	if err := os.WriteFile(large, []byte(strings.Repeat("x", maxTextFileBytes+1)), 0600); err != nil { t.Fatal(err) }
+	if _, err := executeAgentTool(context.Background(), "read_text_file", toolArgs(t, map[string]string{"path":large})); err == nil {
+		t.Fatal("expected oversized file to be rejected")
+	}
+
+	if _, err := executeAgentTool(context.Background(), "read_text_file", toolArgs(t, map[string]string{"path":"relative.txt"})); err == nil {
+		t.Fatal("expected relative path to be rejected")
+	}
+}
+
+func TestListDirectoryHidesSensitiveEntries(t *testing.T) {
+	dir := t.TempDir()
+	for name, value := range map[string]string{"visible.txt":"ok", ".env":"secret", "id_rsa":"private"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0600); err != nil { t.Fatal(err) }
+	}
+	value, err := executeAgentTool(context.Background(), "list_directory", toolArgs(t, map[string]string{"path":dir}))
+	if err != nil { t.Fatalf("list_directory failed: %v", err) }
+	result := value.(map[string]interface{})
+	entries := result["entries"].([]directoryEntry)
+	if len(entries) != 1 || entries[0].Name != "visible.txt" {
+		t.Fatalf("sensitive entries were not hidden: %#v", entries)
+	}
+}
+
+func TestListProcessesAdapter(t *testing.T) {
+	processes, err := enumerateProcesses()
+	if runtime.GOOS == "windows" {
+		if err != nil { t.Fatalf("enumerateProcesses failed on Windows: %v", err) }
+		if len(processes) == 0 { t.Fatal("expected at least one running process") }
+	} else if err == nil {
+		t.Fatal("non-Windows adapter should report unsupported")
+	}
+}
+
+func TestUnknownAgentToolIsRejected(t *testing.T) {
+	if _, err := executeAgentTool(context.Background(), "run_shell", "{}"); err == nil {
+		t.Fatal("unknown tool must not execute")
+	}
+}
