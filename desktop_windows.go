@@ -251,7 +251,7 @@ func overlayMessageLoop() {
  if atom==0 { overlayReady<-errors.New("не удалось зарегистрировать класс overlay-курсора"); return }
  title,_:=syscall.UTF16PtrFromString("AI target cursor")
  hwnd,_,_:=overlayCreateWindow.Call(
-  0x00080000|0x00000020|0x00000008|0x00000080, // layered, transparent, topmost, tool window
+  0x00080000|0x00000020|0x00000008|0x00000080|0x08000000, // layered, transparent, topmost, tool window, no activate
   uintptr(unsafe.Pointer(className)),uintptr(unsafe.Pointer(title)),
   0x80000000,0,0,48,48,0,0,instance,0,
  )
@@ -300,5 +300,51 @@ func hideOverlayCursor() error {
  overlayLock.Lock();hwnd:=overlayHWND;overlayLock.Unlock()
  if hwnd==0{return nil}
  overlayShowWindow.Call(hwnd,0)
+ return nil
+}
+
+
+type desktopMouseInput struct { Dx, Dy int32; MouseData, Flags, Time uint32; ExtraInfo uintptr }
+type desktopInput struct { Type uint32; Data [32]byte }
+func desktopInputSize() uintptr { if runtime.GOARCH == "386" { return 28 }; return 40 }
+var desktopSendInput = desktopUser32.NewProc("SendInput")
+
+func desktopClickAt(x, y int, button string) error {
+ width, _, _ := desktopGetSystemMetrics.Call(0)
+ height, _, _ := desktopGetSystemMetrics.Call(1)
+ if width == 0 || height == 0 || x < 0 || y < 0 || x >= int(width) || y >= int(height) {
+  return errors.New("координаты находятся за пределами рабочего стола")
+ }
+ dx := int32((int64(x)*65535)/int64(width-1))
+ dy := int32((int64(y)*65535)/int64(height-1))
+ var move desktopInput
+ move.Type = 0
+ mi := (*desktopMouseInput)(unsafe.Pointer(&move.Data[0]))
+ mi.Dx, mi.Dy, mi.Flags = dx, dy, 0x0001|0x8000
+ if sent, _, _ := desktopSendInput.Call(1, uintptr(unsafe.Pointer(&move)), desktopInputSize()); sent != 1 {
+  return errors.New("Windows не приняла перемещение указателя")
+ }
+ var down, up desktopInput
+ down.Type, up.Type = 0, 0
+ downMI := (*desktopMouseInput)(unsafe.Pointer(&down.Data[0]))
+ upMI := (*desktopMouseInput)(unsafe.Pointer(&up.Data[0]))
+ if button == "right" { downMI.Flags, upMI.Flags = 0x0008, 0x0010 } else { downMI.Flags, upMI.Flags = 0x0002, 0x0004 }
+ if sent, _, _ := desktopSendInput.Call(1, uintptr(unsafe.Pointer(&down)), desktopInputSize()); sent != 1 { return errors.New("Windows не приняла нажатие кнопки мыши") }
+ if sent, _, _ := desktopSendInput.Call(1, uintptr(unsafe.Pointer(&up)), desktopInputSize()); sent != 1 { return errors.New("Windows не приняла отпускание кнопки мыши") }
+ return nil
+}
+
+type desktopKeyboardInput struct { Vk, Scan uint16; Flags, Time uint32; ExtraInfo uintptr }
+func desktopTypeUnicode(value string) error {
+ for _, unit := range utf16.Encode([]rune(value)) {
+  var down, up desktopInput
+  down.Type, up.Type = 1, 1
+  d := (*desktopKeyboardInput)(unsafe.Pointer(&down.Data[0]))
+  u := (*desktopKeyboardInput)(unsafe.Pointer(&up.Data[0]))
+  d.Scan, d.Flags = unit, 0x0004
+  u.Scan, u.Flags = unit, 0x0004|0x0002
+  if sent, _, _ := desktopSendInput.Call(1, uintptr(unsafe.Pointer(&down)), desktopInputSize()); sent != 1 { return errors.New("Windows не приняла Unicode-ввод") }
+  if sent, _, _ := desktopSendInput.Call(1, uintptr(unsafe.Pointer(&up)), desktopInputSize()); sent != 1 { return errors.New("Windows не приняла отпускание Unicode-клавиши") }
+ }
  return nil
 }
