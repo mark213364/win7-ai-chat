@@ -24,3 +24,8 @@ func enumerateDesktopWindows() ([]desktopWindowInfo, error) {
 func desktopScreenInfo() (map[string]interface{}, error) {
 	return nil, errors.New("информация о рабочем столе доступна только в Windows")
 }
+
+
+func showStartupError(message string) {
+	println("Win7 AI Chat:", message)
+}

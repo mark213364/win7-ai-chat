@@ -33,7 +33,7 @@ jobs:
           $env:GOOS = "windows"
           $env:GOARCH = "386"
           $env:CGO_ENABLED = "0"
-          go build -ldflags="-s -w" -o win7-ai-chat.exe .
+          go build -ldflags="-s -w -H=windowsgui" -o win7-ai-chat.exe .
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

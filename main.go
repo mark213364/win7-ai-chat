@@ -13,9 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"sync"
 	"strings"
 	"net/url"
@@ -457,21 +455,6 @@ func startServer() (string, error) {
 	return url, nil
 }
 
-func openBrowser(url string) {
-	var err error
-	switch runtime.GOOS {
-	case "windows":
-		err = exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
-	case "darwin":
-		err = exec.Command("open", url).Start()
-	default:
-		err = exec.Command("xdg-open", url).Start()
-	}
-	if err != nil {
-		fmt.Println("Откройте вручную:", url)
-	}
-}
-
 func main() {
 	url, err := startServer()
 	if err != nil {
@@ -493,13 +476,8 @@ func main() {
 	})
 
 	if w == nil {
-		fmt.Println("WebView2 не найден.")
-		fmt.Println("На Windows 7 нужен WebView2 Runtime версии 109 (x86).")
-		fmt.Println("Открываю интерфейс в браузере как запасной вариант...")
-		fmt.Println("Адрес:", url)
-		openBrowser(url)
-		// Держим процесс живым
-		select {}
+		showStartupError("Не удалось создать окно Win7 AI Chat. Для Windows 7 SP1 установите Microsoft Edge WebView2 Runtime версии 109 (x86), затем запустите приложение снова. Браузер автоматически открываться не будет.")
+		return
 	}
 
 	defer w.Destroy()

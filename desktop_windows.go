@@ -83,3 +83,14 @@ func desktopScreenInfo() (map[string]interface{}, error) {
 		"foreground_hwnd": foreground, "foreground_pid": pid,
 	}, nil
 }
+
+
+var desktopMessageBox = desktopUser32.NewProc("MessageBoxW")
+
+func showStartupError(message string) {
+	text, err := syscall.UTF16PtrFromString(message)
+	if err != nil { return }
+	caption, err := syscall.UTF16PtrFromString("Win7 AI Chat")
+	if err != nil { return }
+	desktopMessageBox.Call(0, uintptr(unsafe.Pointer(text)), uintptr(unsafe.Pointer(caption)), 0x10)
+}
