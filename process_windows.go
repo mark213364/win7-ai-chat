@@ -68,7 +68,6 @@ func isReparsePoint(path string) bool {
 // moveFileToRecycleBin uses SHFileOperationW with FOF_ALLOWUNDO.
 // It never falls back to os.Remove or permanent deletion.
 func moveFileToRecycleBin(path string) error {
-	if err := syscall.LoadDLL("shell32.dll"); err != nil { return err }
 	from, err := syscall.UTF16FromString(path)
 	if err != nil { return err }
 	// SHFileOperation requires a double-NUL-terminated source list.
