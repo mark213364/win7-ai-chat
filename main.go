@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"embed"
@@ -38,6 +39,8 @@ var (
 	configPath string
 	secretPath string
 	sessionToken string
+	activeAgents = map[string]context.CancelFunc{}
+	agentLock sync.Mutex
 )
 
 func init() {
@@ -222,6 +225,96 @@ func startServer() (string, error) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+
+	mux.HandleFunc("/api/agent/run", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-App-Token") != sessionToken {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 2*1024*1024)
+		var input struct {
+			RunID string `json:"run_id"`
+			Messages []AgentMessage `json:"messages"`
+			MaxSteps int `json:"max_steps"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+			http.Error(w, "invalid agent request", http.StatusBadRequest)
+			return
+		}
+		if len(input.RunID) < 8 || len(input.RunID) > 100 {
+			http.Error(w, "invalid run_id", http.StatusBadRequest)
+			return
+		}
+		configLock.RLock()
+		cfg := config
+		configLock.RUnlock()
+		if cfg.APIKey == "" {
+			http.Error(w, "API Key не указан. Зайдите в настройки.", http.StatusBadRequest)
+			return
+		}
+		ctx, cancel := context.WithCancel(r.Context())
+		agentLock.Lock()
+		if _, exists := activeAgents[input.RunID]; exists {
+			agentLock.Unlock()
+			cancel()
+			http.Error(w, "run_id already active", http.StatusConflict)
+			return
+		}
+		activeAgents[input.RunID] = cancel
+		agentLock.Unlock()
+		defer func() {
+			cancel()
+			agentLock.Lock()
+			delete(activeAgents, input.RunID)
+			agentLock.Unlock()
+		}()
+
+		result, err := runAgent(ctx, cfg, input.Messages, input.MaxSteps)
+		w.Header().Set("Content-Type", "application/json")
+		if err != nil {
+			status := http.StatusBadGateway
+			if ctx.Err() != nil {
+				status = http.StatusRequestTimeout
+			} else if strings.Contains(err.Error(), "история чата") || strings.Contains(err.Error(), "роль сообщения") {
+				status = http.StatusBadRequest
+			}
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"error": err.Error(), "stopped": ctx.Err() != nil, "steps": result.Steps, "tool_calls": result.ToolCalls})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"reply": result.Reply, "steps": result.Steps, "tool_calls": result.ToolCalls})
+	})
+
+	mux.HandleFunc("/api/agent/stop", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-App-Token") != sessionToken {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		var input struct { RunID string `json:"run_id"` }
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+			http.Error(w, "invalid stop request", http.StatusBadRequest)
+			return
+		}
+		agentLock.Lock()
+		cancel := activeAgents[input.RunID]
+		agentLock.Unlock()
+		if cancel == nil {
+			http.Error(w, "active run not found", http.StatusNotFound)
+			return
+		}
+		cancel()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"stopping":true}`))
 	})
 
 	mux.HandleFunc("/api/chat", func(w http.ResponseWriter, r *http.Request) {
