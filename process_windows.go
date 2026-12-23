@@ -310,3 +310,45 @@ func requestProcessClose(pid uint32, expectedName string) (int, error) {
 	if posted == 0 { return 0, errors.New("у процесса нет доступных окон для безопасного запроса закрытия") }
 	return posted, nil
 }
+
+
+func resolveQuarantinedInstaller(raw string) (string, error) {
+ raw = strings.TrimSpace(raw)
+ if raw == "" || !filepath.IsAbs(raw) || !strings.EqualFold(filepath.Ext(raw), ".exe") {
+  return "", errors.New("требуется абсолютный путь к EXE из карантина")
+ }
+ root, err := installerDownloadDir()
+ if err != nil { return "", err }
+ resolved, err := filepath.EvalSymlinks(filepath.Clean(raw))
+ if err != nil { return "", err }
+ if !pathWithinRoots(resolved, []string{root}) { return "", errors.New("разрешены только EXE внутри каталога карантина") }
+ info, err := os.Stat(resolved)
+ if err != nil { return "", err }
+ if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxInstallerDownload { return "", errors.New("недопустимый файл установщика") }
+ if isReparsePoint(resolved) { return "", errors.New("reparse points запрещены") }
+ return resolved, nil
+}
+
+func inspectQuarantinedInstaller(raw string) (interface{}, error) {
+ path, err := resolveQuarantinedInstaller(raw)
+ if err != nil { return nil, err }
+ if err := verifyAuthenticode(path); err != nil { return nil, err }
+ hash, err := hashProgram(path)
+ if err != nil { return nil, err }
+ return map[string]interface{}{"path":path,"sha256":hash,"authenticode":"valid","signature_trusted":true,"status":"quarantined"},nil
+}
+
+func runQuarantinedInstaller(raw, expectedHash string) (int, string, error) {
+ path, err := resolveQuarantinedInstaller(raw)
+ if err != nil { return 0,"",err }
+ if err := verifyAuthenticode(path); err != nil { return 0,"",err }
+ hash, err := hashProgram(path)
+ if err != nil { return 0,"",err }
+ if !strings.EqualFold(hash,expectedHash) { return 0,"",errors.New("SHA-256 установщика изменился; запуск отменён") }
+ command := exec.Command(path)
+ command.Dir = filepath.Dir(path)
+ if err := command.Start(); err != nil { return 0,"",err }
+ pid := command.Process.Pid
+ _ = command.Process.Release()
+ return pid,hash,nil
+}

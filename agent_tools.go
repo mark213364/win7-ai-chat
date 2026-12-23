@@ -193,6 +193,25 @@ var agentToolRegistry = map[string]registeredAgentTool{
 		objectSchema(map[string]interface{}{"text":map[string]interface{}{"type":"string","minLength":1,"maxLength":500}}, "text"),
 		"L2", "desktop.keyboard.type", executeTypeText,
 	),
+	"download_verified_installer": functionTool(
+		"download_verified_installer", "Загружает EXE только с HTTPS-доменов GitHub Releases или Microsoft Download, проверяет SHA-256 и сохраняет файл в карантин. Не запускает его.",
+		objectSchema(map[string]interface{}{
+			"url": map[string]interface{}{"type":"string","format":"uri"},
+			"sha256": map[string]interface{}{"type":"string","minLength":64,"maxLength":64},
+		}, "url", "sha256"), "L2", "installer.download", executeDownloadVerifiedInstaller,
+	),
+	"inspect_quarantined_installer": functionTool(
+		"inspect_quarantined_installer", "Проверяет Authenticode и SHA-256 EXE, который ранее был загружен приложением в карантин. Ничего не запускает.",
+		objectSchema(map[string]interface{}{"path":map[string]interface{}{"type":"string"}}, "path"),
+		"L0", "installer.signature.inspect", executeInspectQuarantinedInstaller,
+	),
+	"run_quarantined_installer": functionTool(
+		"run_quarantined_installer", "Запускает EXE из карантина только после повторной проверки Authenticode и совпадения SHA-256. Установщик может изменить систему и вызвать UAC; требует подтверждения.",
+		objectSchema(map[string]interface{}{
+			"path":map[string]interface{}{"type":"string"},
+			"expected_sha256":map[string]interface{}{"type":"string","minLength":64,"maxLength":64},
+		}, "path", "expected_sha256"), "L2", "installer.run", executeRunQuarantinedInstaller,
+	),
 	"list_processes": functionTool(
 		"list_processes", "Показывает список процессов: PID, PID родителя и имя исполняемого файла. Не открывает процессы и не меняет их состояние.",
 		objectSchema(map[string]interface{}{}), "L0", "process.metadata.read", executeListProcesses,

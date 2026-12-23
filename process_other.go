@@ -41,3 +41,6 @@ func moveFileToRecycleBin(path string) error {
 func requestProcessClose(pid uint32, expectedName string) (int, error) {
 	return 0, errors.New("управление процессами доступно только в Windows")
 }
+
+func inspectQuarantinedInstaller(path string) (interface{}, error) { return nil, errors.New("проверка установщика доступна только в Windows") }
+func runQuarantinedInstaller(path, expectedHash string) (int, string, error) { return 0, "", errors.New("запуск установщика доступен только в Windows") }
