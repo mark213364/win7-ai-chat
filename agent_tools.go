@@ -90,6 +90,20 @@ var agentToolRegistry = map[string]registeredAgentTool{
 		objectSchema(map[string]interface{}{"path":map[string]interface{}{"type":"string", "description":"Абсолютный путь к папке"}},"path"),
 		"L0", "filesystem.metadata.read", executeListDirectory,
 	),
+	"create_text_file": functionTool(
+		"create_text_file", "Создаёт новый UTF-8 текстовый файл. Не перезаписывает существующий файл. Требует подтверждения.",
+		objectSchema(map[string]interface{}{
+			"path": map[string]interface{}{"type":"string", "description":"Абсолютный путь нового файла"},
+			"content": map[string]interface{}{"type":"string", "description":"Текстовое содержимое файла, максимум 64 КиБ UTF-8"},
+		}, "path", "content"), "L1", "filesystem.file.create", executeCreateTextFile,
+	),
+	"replace_text_file": functionTool(
+		"replace_text_file", "Полностью заменяет содержимое существующего безопасного UTF-8 текстового файла размером до 64 КиБ. Требует подтверждения.",
+		objectSchema(map[string]interface{}{
+			"path": map[string]interface{}{"type":"string", "description":"Абсолютный путь существующего файла"},
+			"content": map[string]interface{}{"type":"string", "description":"Новое текстовое содержимое, максимум 64 КиБ UTF-8"},
+		}, "path", "content"), "L1", "filesystem.file.write", executeReplaceTextFile,
+	),
 	"read_text_file": functionTool(
 		"read_text_file", "Читает небольшой текстовый файл (до 64 КиБ). Секретные файлы, системные хранилища и бинарные данные запрещены.",
 		objectSchema(map[string]interface{}{"path":map[string]interface{}{"type":"string", "description":"Абсолютный путь к текстовому файлу"}},"path"),
@@ -231,6 +245,74 @@ func executeListDirectory(ctx context.Context, raw string) (interface{}, error) 
 		entries = append(entries, entry)
 	}
 	return map[string]interface{}{"path":path, "entries":entries, "truncated":truncated}, nil
+}
+
+func resolveWritableTarget(raw string, mustExist bool) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > 4096 || !filepath.IsAbs(raw) {
+		return "", errors.New("требуется абсолютный путь допустимой длины")
+	}
+	target := filepath.Clean(raw)
+	if isSensitivePath(target) { return "", errors.New("запись в чувствительную или системную область запрещена") }
+	parent := filepath.Dir(target)
+	resolvedParent, err := filepath.EvalSymlinks(parent)
+	if err != nil { return "", fmt.Errorf("родительская папка недоступна: %w", err) }
+	parentInfo, err := os.Stat(resolvedParent)
+	if err != nil || !parentInfo.IsDir() { return "", errors.New("родительский путь не является доступной папкой") }
+	resolved := filepath.Join(resolvedParent, filepath.Base(target))
+	if isSensitivePath(resolved) { return "", errors.New("запись в чувствительную область запрещена") }
+	info, statErr := os.Lstat(resolved)
+	if statErr == nil {
+		if info.Mode()&os.ModeSymlink != 0 { return "", errors.New("символические ссылки запрещены") }
+		if !info.Mode().IsRegular() { return "", errors.New("разрешена запись только в обычные файлы") }
+		if info.Size() > maxTextFileBytes { return "", errors.New("существующий файл превышает лимит 64 КиБ") }
+		if !mustExist { return "", errors.New("файл уже существует; создание не перезаписывает данные") }
+	} else if !os.IsNotExist(statErr) {
+		return "", statErr
+	} else if mustExist {
+		return "", errors.New("файл для замены не существует")
+	}
+	return resolved, nil
+}
+
+func decodeTextWriteArguments(raw string) (string, string, error) {
+	var args struct { Path string `json:"path"`; Content string `json:"content"` }
+	if err := decodeStrictArguments(raw, &args); err != nil { return "", "", err }
+	if !utf8.ValidString(args.Content) || strings.IndexByte(args.Content, 0) >= 0 {
+		return "", "", errors.New("содержимое должно быть UTF-8 текстом без NUL")
+	}
+	if len(args.Content) > maxTextFileBytes { return "", "", fmt.Errorf("содержимое превышает лимит %d байт", maxTextFileBytes) }
+	return args.Path, args.Content, nil
+}
+
+func executeCreateTextFile(ctx context.Context, raw string) (interface{}, error) {
+	path, content, err := decodeTextWriteArguments(raw)
+	if err != nil { return nil, err }
+	target, err := resolveWritableTarget(path, false)
+	if err != nil { return nil, err }
+	if err := ctx.Err(); err != nil { return nil, err }
+	file, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil { return nil, err }
+	_, writeErr := file.Write([]byte(content))
+	closeErr := file.Close()
+	if writeErr != nil { _ = os.Remove(target); return nil, writeErr }
+	if closeErr != nil { _ = os.Remove(target); return nil, closeErr }
+	return map[string]interface{}{"path":target, "bytes":len(content), "created":true}, nil
+}
+
+func executeReplaceTextFile(ctx context.Context, raw string) (interface{}, error) {
+	path, content, err := decodeTextWriteArguments(raw)
+	if err != nil { return nil, err }
+	target, err := resolveWritableTarget(path, true)
+	if err != nil { return nil, err }
+	if err := ctx.Err(); err != nil { return nil, err }
+	file, err := os.OpenFile(target, os.O_WRONLY|os.O_TRUNC, 0600)
+	if err != nil { return nil, err }
+	_, writeErr := file.Write([]byte(content))
+	closeErr := file.Close()
+	if writeErr != nil { return nil, writeErr }
+	if closeErr != nil { return nil, closeErr }
+	return map[string]interface{}{"path":target, "bytes":len(content), "replaced":true}, nil
 }
 
 func executeReadTextFile(ctx context.Context, raw string) (interface{}, error) {
