@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"fmt"
 	"syscall"
 	"strings"
@@ -196,6 +197,9 @@ func verifyAuthenticode(path string) error {
 	status, _, _ := winVerifyTrust.Call(0, uintptr(unsafe.Pointer(&genericVerifyV2)), uintptr(unsafe.Pointer(&data)))
 	data.StateAction = 2 // WTD_STATEACTION_CLOSE
 	winVerifyTrust.Call(0, uintptr(unsafe.Pointer(&genericVerifyV2)), uintptr(unsafe.Pointer(&data)))
+	runtime.KeepAlive(name)
+	runtime.KeepAlive(&fileInfo)
+	runtime.KeepAlive(&data)
 	if status != 0 { return fmt.Errorf("Authenticode не подтверждён доверенной цепочкой (WinVerifyTrust 0x%08x)", uint32(status)) }
 	return nil
 }
@@ -230,6 +234,7 @@ func launchSignedProgram(raw, expectedHash string) (int, string, error) {
 		return 0, "", errors.New("SHA-256 файла изменился после проверки; запуск отменён")
 	}
 	command := exec.Command(path) // no shell and no caller-controlled arguments
+	command.Dir = filepath.Dir(path)
 	if err := command.Start(); err != nil { return 0, "", err }
 	pid := command.Process.Pid
 	_ = command.Process.Release()
