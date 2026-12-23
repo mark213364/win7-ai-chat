@@ -150,11 +150,13 @@ func isSensitivePath(path string) bool {
 		".ssh":true, ".gnupg":true, ".aws":true, ".azure":true,
 		".env":true, "id_rsa":true, "id_ed25519":true, "api-key.dat":true,
 		"credentials":true, "login data":true, "cookies":true, "web data":true,
-		"local state":true, "key4.db":true, "logins.json":true,
+		"local state":true, "key4.db":true, "key3.db":true, "cert9.db":true, "logins.json":true,
+		"config.json":true, "credentials.json":true, "secrets.json":true, "token.json":true,
+		"cookies.sqlite":true, "places.sqlite":true, ".npmrc":true, ".pypirc":true, ".netrc":true, ".git-credentials":true,
 		"system volume information":true, "$recycle.bin":true,
 		"wallet.dat":true, "secrets":true,
 	}
-	if blockedNames[base] { return true }
+	if blockedNames[base] || strings.HasPrefix(base, ".env.") || strings.HasPrefix(base, "credentials.") { return true }
 	ext := strings.ToLower(filepath.Ext(base))
 	switch ext {
 	case ".pem", ".key", ".p12", ".pfx", ".kdbx":
@@ -162,7 +164,7 @@ func isSensitivePath(path string) bool {
 	}
 	parts := strings.FieldsFunc(clean, func(r rune) bool { return r == '\\' || r == '/' })
 	for i, part := range parts {
-		if blockedNames[part] || part == "user data" { return true }
+		if blockedNames[part] || strings.HasPrefix(part, ".env.") || strings.HasPrefix(part, "credentials.") || part == "user data" || part == "vault" || part == "password manager" { return true }
 		if part == "system32" || part == "syswow64" || part == "winsxs" || part == "system" {
 			if i > 0 && parts[i-1] == "windows" { return true }
 		}
