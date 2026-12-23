@@ -60,7 +60,22 @@ type agentFunctionSchema struct {
 }
 
 func executeAgentTool(ctx context.Context, name, rawArgs string) (interface{}, error) {
-	return executeRegisteredAgentTool(ctx, name, rawArgs)
+	started := time.Now()
+	tool, ok := agentToolRegistry[name]
+	if !ok {
+		unknown := registeredAgentTool{risk: "unknown", permission: "none"}
+		recordToolAudit(ctx, unknown, name, "rejected", started, true)
+		return nil, fmt.Errorf("инструмент %q не зарегистрирован", name)
+	}
+	if tool.risk != "L0" {
+		recordToolAudit(ctx, tool, name, "blocked", started, true)
+		return nil, fmt.Errorf("инструмент %q заблокирован политикой: требуется подтверждение", name)
+	}
+	value, err := executeRegisteredAgentTool(ctx, name, rawArgs)
+	status := "success"
+	if err != nil { status = "error" }
+	recordToolAudit(ctx, tool, name, status, started, err != nil)
+	return value, err
 }
 
 func decodeStrictArguments(raw string, target interface{}) error {
