@@ -50,6 +50,7 @@ func init() {
 	}
 	configPath = filepath.Join(filepath.Dir(exe), "config.json")
 	secretPath = filepath.Join(filepath.Dir(exe), "api-key.dat")
+	initializeAuditPath(filepath.Dir(exe))
 	loadConfig()
 }
 
@@ -227,6 +228,20 @@ func startServer() (string, error) {
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	})
 
+	mux.HandleFunc("/api/audit", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-App-Token") != sessionToken {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"events": recentAuditEvents(100)})
+	})
+
 	mux.HandleFunc("/api/agent/run", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-App-Token") != sessionToken {
 			http.Error(w, "forbidden", http.StatusForbidden)
@@ -258,6 +273,7 @@ func startServer() (string, error) {
 			return
 		}
 		ctx, cancel := context.WithCancel(r.Context())
+		ctx = context.WithValue(ctx, auditRunIDKey{}, input.RunID)
 		agentLock.Lock()
 		if _, exists := activeAgents[input.RunID]; exists {
 			agentLock.Unlock()
