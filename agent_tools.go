@@ -180,6 +180,19 @@ var agentToolRegistry = map[string]registeredAgentTool{
 			return desktopScreenInfo()
 		},
 	),
+	"click_mouse": functionTool(
+		"click_mouse", "Выполняет один щелчок левой или правой кнопкой мыши в заданных экранных координатах. Требует подтверждения.",
+		objectSchema(map[string]interface{}{
+			"x": map[string]interface{}{"type":"integer","minimum":0},
+			"y": map[string]interface{}{"type":"integer","minimum":0},
+			"button": map[string]interface{}{"type":"string","enum":[]string{"left","right"}},
+		}, "x", "y"), "L2", "desktop.mouse.click", executeClickMouse,
+	),
+	"type_text": functionTool(
+		"type_text", "Вводит до 500 печатных символов Unicode в текущее активное поле. Горячие клавиши и управляющие символы запрещены. Требует подтверждения.",
+		objectSchema(map[string]interface{}{"text":map[string]interface{}{"type":"string","minLength":1,"maxLength":500}}, "text"),
+		"L2", "desktop.keyboard.type", executeTypeText,
+	),
 	"list_processes": functionTool(
 		"list_processes", "Показывает список процессов: PID, PID родителя и имя исполняемого файла. Не открывает процессы и не меняет их состояние.",
 		objectSchema(map[string]interface{}{}), "L0", "process.metadata.read", executeListProcesses,

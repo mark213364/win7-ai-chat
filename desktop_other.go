@@ -33,3 +33,6 @@ func showStartupError(message string) {
 func captureDesktopPNG() ([]byte, int, int, error) {
  return nil, 0, 0, errors.New("захват экрана доступен только в Windows")
 }
+
+func desktopClickAt(x, y int, button string) error { return errors.New("управление мышью доступно только в Windows") }
+func desktopTypeUnicode(value string) error { return errors.New("ввод с клавиатуры доступен только в Windows") }

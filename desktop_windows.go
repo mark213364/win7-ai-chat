@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"unsafe"
+	"runtime"
+	"unicode/utf16"
 )
 
 type desktopWindowInfo struct {
