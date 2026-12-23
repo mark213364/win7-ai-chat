@@ -5,6 +5,12 @@ package main
 
 import (
 	"errors"
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"fmt"
 	"syscall"
 	"strings"
@@ -82,6 +88,148 @@ func moveFileToRecycleBin(path string) error {
 	if info.Aborted != 0 { return errors.New("операция перемещения в Корзину была отменена Windows") }
 	if callErr != syscall.Errno(0) { /* SHFileOperation reports its status as the return value. */ }
 	return nil
+}
+
+type winTrustGUID struct {
+	Data1 uint32
+	Data2 uint16
+	Data3 uint16
+	Data4 [8]byte
+}
+
+type winTrustFileInfo struct {
+	Size uint32
+	FilePath *uint16
+	FileHandle uintptr
+	KnownSubject *winTrustGUID
+}
+
+type winTrustData struct {
+	Size uint32
+	PolicyCallbackData uintptr
+	SIPClientData uintptr
+	UIChoice uint32
+	RevocationChecks uint32
+	UnionChoice uint32
+	FileInfo uintptr
+	StateAction uint32
+	StateData uintptr
+	URLReference *uint16
+	ProviderFlags uint32
+	UIContext uint32
+	SignatureSettings uintptr
+}
+
+var (
+	wintrust = syscall.NewLazyDLL("wintrust.dll")
+	winVerifyTrust = wintrust.NewProc("WinVerifyTrust")
+	genericVerifyV2 = winTrustGUID{Data1:0x00AAC56B, Data2:0xCD44, Data3:0x11D0, Data4:[8]byte{0x8C,0xC2,0x00,0xC0,0x4F,0xC2,0x95,0xEE}}
+)
+
+func trustedProgramRoots() []string {
+	roots := []string{os.Getenv("ProgramFiles"), os.Getenv("ProgramFiles(x86)"), os.Getenv("ProgramW6432")}
+	result := make([]string, 0, len(roots))
+	for _, root := range roots {
+		if strings.TrimSpace(root) == "" { continue }
+		resolved, err := filepath.EvalSymlinks(root)
+		if err != nil { continue }
+		result = append(result, filepath.Clean(resolved))
+	}
+	return result
+}
+
+func pathWithinRoots(path string, roots []string) bool {
+	for _, root := range roots {
+		rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(path))
+		if err != nil { continue }
+		if rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))) {
+			return true
+		}
+	}
+	return false
+}
+
+func resolveTrustedProgram(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > 4096 || !filepath.IsAbs(raw) {
+		return "", errors.New("требуется абсолютный путь к программе")
+	}
+	if !strings.EqualFold(filepath.Ext(raw), ".exe") {
+		return "", errors.New("разрешены только исполняемые файлы .exe")
+	}
+	resolved, err := filepath.EvalSymlinks(filepath.Clean(raw))
+	if err != nil { return "", fmt.Errorf("программа недоступна: %w", err) }
+	resolved = filepath.Clean(resolved)
+	if !pathWithinRoots(resolved, trustedProgramRoots()) {
+		return "", errors.New("разрешён запуск только из Program Files или Program Files (x86)")
+	}
+	info, err := os.Stat(resolved)
+	if err != nil { return "", err }
+	if !info.Mode().IsRegular() { return "", errors.New("цель должна быть обычным файлом") }
+	if info.Size() <= 0 || info.Size() > 256*1024*1024 {
+		return "", errors.New("размер EXE должен быть от 1 байта до 256 МиБ")
+	}
+	// Reject reparse points in every existing component to avoid redirected install paths.
+	volume := filepath.VolumeName(resolved)
+	rest := strings.TrimLeft(strings.TrimPrefix(resolved, volume), string(os.PathSeparator))
+	current := volume + string(os.PathSeparator)
+	for _, part := range strings.Split(rest, string(os.PathSeparator)) {
+		if part == "" { continue }
+		current = filepath.Join(current, part)
+		if isReparsePoint(current) { return "", errors.New("пути с reparse points запрещены") }
+	}
+	return resolved, nil
+}
+
+func verifyAuthenticode(path string) error {
+	name, err := syscall.UTF16PtrFromString(path)
+	if err != nil { return err }
+	fileInfo := winTrustFileInfo{Size:uint32(unsafe.Sizeof(winTrustFileInfo{})), FilePath:name}
+	data := winTrustData{
+		Size:uint32(unsafe.Sizeof(winTrustData{})),
+		UIChoice:2, // WTD_UI_NONE
+		RevocationChecks:1, // WTD_REVOKE_WHOLECHAIN
+		UnionChoice:1, // WTD_CHOICE_FILE
+		FileInfo:uintptr(unsafe.Pointer(&fileInfo)),
+		ProviderFlags:0x00001000 | 0x00000080, // cached revocation data; exclude root from revocation
+	}
+	status, _, _ := winVerifyTrust.Call(0, uintptr(unsafe.Pointer(&genericVerifyV2)), uintptr(unsafe.Pointer(&data)))
+	if status != 0 { return fmt.Errorf("Authenticode не подтверждён доверенной цепочкой (WinVerifyTrust 0x%08x)", uint32(status)) }
+	return nil
+}
+
+func hashProgram(path string) (string, error) {
+	file, err := os.Open(path)
+	if err != nil { return "", err }
+	defer file.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, io.LimitReader(file, 256*1024*1024+1)); err != nil { return "", err }
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func inspectSignedProgram(raw string) (interface{}, error) {
+	path, err := resolveTrustedProgram(raw)
+	if err != nil { return nil, err }
+	if err := verifyAuthenticode(path); err != nil { return nil, err }
+	hash, err := hashProgram(path)
+	if err != nil { return nil, err }
+	return map[string]interface{}{"path":path, "sha256":hash, "authenticode":"valid", "signature_trusted":true}, nil
+}
+
+func launchSignedProgram(raw, expectedHash string) (int, string, error) {
+	path, err := resolveTrustedProgram(raw)
+	if err != nil { return 0, "", err }
+	if err := verifyAuthenticode(path); err != nil { return 0, "", err }
+	hash, err := hashProgram(path)
+	if err != nil { return 0, "", err }
+	if !strings.EqualFold(hash, expectedHash) {
+		return 0, "", errors.New("SHA-256 файла изменился после проверки; запуск отменён")
+	}
+	command := exec.Command(path) // no shell and no caller-controlled arguments
+	if err := command.Start(); err != nil { return 0, "", err }
+	pid := command.Process.Pid
+	_ = command.Process.Release()
+	return pid, hash, nil
 }
 
 func enumerateProcesses() ([]processInfo, error) {
