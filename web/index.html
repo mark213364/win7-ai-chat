@@ -303,6 +303,30 @@
       document.getElementById('chat').innerHTML = '';
     }
 
+    async function pollApprovals(runID) {
+      while (currentRunID === runID) {
+        try {
+          const res = await fetch('/api/approvals', { headers: { 'X-App-Token': appToken } });
+          if (res.ok) {
+            const data = await res.json();
+            for (const item of (data.approvals || [])) {
+              if (currentRunID !== runID) return;
+              const details = 'Инструмент: ' + item.tool + '\nРиск: ' + item.risk +
+                '\nРазрешение: ' + item.permission + '\nПараметры:\n' + item.arguments +
+                '\n\nРазрешить выполнение этого одного действия?';
+              const approved = window.confirm(details);
+              await fetch('/api/approvals/decision', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-App-Token': appToken },
+                body: JSON.stringify({ id: item.id, approved: approved })
+              });
+            }
+          }
+        } catch (_) {}
+        await new Promise(resolve => setTimeout(resolve, 800));
+      }
+    }
+
     async function sendMessage() {
       const input = document.getElementById('message');
       const text = input.value.trim();
@@ -317,6 +341,7 @@
       sendBtn.textContent = 'Думаю...';
       stopBtn.disabled = false;
       currentRunID = Date.now().toString(36) + Math.random().toString(36).slice(2);
+      pollApprovals(currentRunID);
 
       try {
         const body = {
