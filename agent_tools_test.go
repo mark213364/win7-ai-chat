@@ -27,7 +27,7 @@ func TestAgentRegistryContainsReadOnlyWindowsTools(t *testing.T) {
 			t.Errorf("%s must reject unknown arguments", definition.Function.Name)
 		}
 	}
-	for _, name := range []string{"calculator", "get_current_time", "list_directory", "read_text_file", "list_processes", "list_drives", "find_files", "create_text_file", "replace_text_file", "request_close_process", "move_file_to_recycle_bin"} {
+	for _, name := range []string{"calculator", "get_current_time", "list_directory", "read_text_file", "list_processes", "list_drives", "find_files", "create_text_file", "replace_text_file", "request_close_process", "move_file_to_recycle_bin", "inspect_signed_program", "launch_signed_program"} {
 		if !found[name] { t.Errorf("tool %q is not registered", name) }
 	}
 }
@@ -228,7 +228,9 @@ func TestRecycleBinToolRequiresApprovalAndValidatesTarget(t *testing.T) {
 	}
 	resolved, err := resolveDeletableFile(path)
 	if err != nil { t.Fatalf("safe regular file should be accepted: %v", err) }
-	if resolved != path { t.Fatalf("unexpected resolved path: %q", resolved) }
+	resolvedInfo, statErr := os.Stat(resolved)
+	originalInfo, originalErr := os.Stat(path)
+	if statErr != nil || originalErr != nil || !os.SameFile(resolvedInfo, originalInfo) { t.Fatalf("resolved path does not identify original file: %q", resolved) }
 	if _, err := resolveDeletableFile(dir); err == nil {
 		t.Fatal("directories must not be accepted")
 	}
@@ -239,6 +241,26 @@ func TestRecycleBinToolRequiresApprovalAndValidatesTarget(t *testing.T) {
 	if err := os.Symlink(path, link); err == nil {
 		if _, err := resolveDeletableFile(link); err == nil { t.Fatal("symlinks must be rejected") }
 	}
+}
+
+func TestSignedProgramLaunchRequiresApprovalAndValidHash(t *testing.T) {
+	args := toolArgs(t, map[string]string{"path":filepath.Join("C:\\Program Files\\Vendor\\app.exe"), "expected_sha256":strings.Repeat("a", 64)})
+	if _, err := executeRegisteredAgentTool(context.Background(), "launch_signed_program", args); err == nil {
+		t.Fatal("program launch must reject execution without approval")
+	}
+	approved := context.WithValue(context.Background(), toolApprovalGrantedKey{}, true)
+	badHash := toolArgs(t, map[string]string{"path":"C:\\Program Files\\Vendor\\app.exe", "expected_sha256":"not-a-hash"})
+	if _, err := executeRegisteredAgentTool(approved, "launch_signed_program", badHash); err == nil {
+		t.Fatal("invalid SHA-256 must be rejected before attempting launch")
+	}
+}
+
+func TestPathWithinTrustedRoot(t *testing.T) {
+	root := t.TempDir()
+	inside := filepath.Join(root, "Vendor", "app.exe")
+	outside := root + "-evil" + string(os.PathSeparator) + "app.exe"
+	if !pathWithinRoots(inside, []string{root}) { t.Fatal("nested path should be within trusted root") }
+	if pathWithinRoots(outside, []string{root}) { t.Fatal("sibling path with shared prefix must not be trusted") }
 }
 
 func TestProcessCloseRequiresApprovalAndValidIdentity(t *testing.T) {
