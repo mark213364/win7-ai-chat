@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"embed"
 	"encoding/json"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"strings"
 	"time"
 
 	"github.com/jchv/go-webview2"
@@ -33,6 +36,7 @@ var (
 	configLock sync.RWMutex
 	configPath string
 	secretPath string
+	sessionToken string
 )
 
 func init() {
@@ -115,6 +119,12 @@ func saveConfig() error {
 }
 
 func startServer() (string, error) {
+	tokenBytes := make([]byte, 32)
+	if _, err := rand.Read(tokenBytes); err != nil {
+		return "", fmt.Errorf("не удалось создать токен локальной сессии: %w", err)
+	}
+	sessionToken = hex.EncodeToString(tokenBytes)
+
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -137,10 +147,12 @@ func startServer() (string, error) {
 			BaseURL   string `json:"base_url"`
 			Model     string `json:"model"`
 			APIKeySet bool   `json:"api_key_set"`
+			SessionToken string `json:"session_token"`
 		}{
 			BaseURL: config.BaseURL,
 			Model: config.Model,
 			APIKeySet: config.APIKey != "",
+			SessionToken: sessionToken,
 		}
 		configLock.RUnlock()
 		w.Header().Set("Content-Type", "application/json")
@@ -148,6 +160,14 @@ func startServer() (string, error) {
 	})
 
 	mux.HandleFunc("/api/config/save", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-App-Token") != sessionToken {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if r.Header.Get("X-App-Token") != sessionToken {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", 405)
 			return
@@ -195,6 +215,7 @@ func startServer() (string, error) {
 			return
 		}
 
+		r.Body = http.MaxBytesReader(w, r.Body, 4*1024*1024)
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			http.Error(w, err.Error(), 400)
@@ -234,8 +255,20 @@ func startServer() (string, error) {
 	port := listener.Addr().(*net.TCPAddr).Port
 	url := fmt.Sprintf("http://127.0.0.1:%d", port)
 
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if parsedHost, _, err := net.SplitHostPort(host); err == nil {
+			host = parsedHost
+		}
+		host = strings.ToLower(strings.Trim(host, "[]"))
+		if host != "127.0.0.1" && host != "localhost" {
+			http.Error(w, "invalid host", http.StatusForbidden)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
 	go func() {
-		_ = http.Serve(listener, mux)
+		_ = http.Serve(listener, handler)
 	}()
 
 	return url, nil
