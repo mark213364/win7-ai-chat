@@ -156,14 +156,11 @@ func startServer() (string, error) {
 		}
 		configLock.RUnlock()
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(response)
 	})
 
 	mux.HandleFunc("/api/config/save", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-App-Token") != sessionToken {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
 		if r.Header.Get("X-App-Token") != sessionToken {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
@@ -201,6 +198,10 @@ func startServer() (string, error) {
 	})
 
 	mux.HandleFunc("/api/chat", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-App-Token") != sessionToken {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", 405)
 			return
