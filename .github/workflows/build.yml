@@ -25,6 +25,9 @@ jobs:
       - name: Verify modules
         run: go mod verify
 
+      - name: Run tests
+        run: go test ./...
+
       - name: Build 32-bit
         run: |
           $env:GOOS = "windows"
