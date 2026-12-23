@@ -77,10 +77,23 @@ func startServer() (string, error) {
 	})
 
 	mux.HandleFunc("/api/config", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
 		configLock.RLock()
-		defer configLock.RUnlock()
+		response := struct {
+			BaseURL   string `json:"base_url"`
+			Model     string `json:"model"`
+			APIKeySet bool   `json:"api_key_set"`
+		}{
+			BaseURL: config.BaseURL,
+			Model: config.Model,
+			APIKeySet: config.APIKey != "",
+		}
+		configLock.RUnlock()
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(config)
+		_ = json.NewEncoder(w).Encode(response)
 	})
 
 	mux.HandleFunc("/api/config/save", func(w http.ResponseWriter, r *http.Request) {
@@ -88,18 +101,31 @@ func startServer() (string, error) {
 			http.Error(w, "method not allowed", 405)
 			return
 		}
-		var newCfg Config
-		if err := json.NewDecoder(r.Body).Decode(&newCfg); err != nil {
-			http.Error(w, err.Error(), 400)
+		r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
+		var input struct {
+			BaseURL     string `json:"base_url"`
+			APIKey      string `json:"api_key"`
+			ClearAPIKey bool   `json:"clear_api_key"`
+			Model       string `json:"model"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+			http.Error(w, "invalid config payload", http.StatusBadRequest)
 			return
 		}
 		configLock.Lock()
-		config = newCfg
+		config.BaseURL = input.BaseURL
+		config.Model = input.Model
+		if input.ClearAPIKey {
+			config.APIKey = ""
+		} else if input.APIKey != "" {
+			config.APIKey = input.APIKey
+		}
 		configLock.Unlock()
 		if err := saveConfig(); err != nil {
-			http.Error(w, err.Error(), 500)
+			http.Error(w, "failed to save config", http.StatusInternalServerError)
 			return
 		}
+		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	})
 
