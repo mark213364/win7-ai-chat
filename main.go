@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"sync"
 	"strings"
+	"net/url"
 	"time"
 
 	"github.com/jchv/go-webview2"
@@ -118,6 +119,27 @@ func saveConfig() error {
 	return os.WriteFile(configPath, data, 0600)
 }
 
+func normalizeBaseURL(raw string) (string, error) {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return "", fmt.Errorf("неверный Base URL: %w", err)
+	}
+	if parsed.Hostname() == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", fmt.Errorf("Base URL должен содержать адрес сервера без логина, query и fragment")
+	}
+	if parsed.Scheme != "https" && parsed.Scheme != "http" {
+		return "", fmt.Errorf("разрешены только HTTPS-адреса и HTTP для локального сервера")
+	}
+	if parsed.Scheme == "http" {
+		host := parsed.Hostname()
+		ip := net.ParseIP(host)
+		if !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback()) {
+			return "", fmt.Errorf("незащищённый HTTP разрешён только для localhost")
+		}
+	}
+	return strings.TrimRight(parsed.String(), "/"), nil
+}
+
 func startServer() (string, error) {
 	tokenBytes := make([]byte, 32)
 	if _, err := rand.Read(tokenBytes); err != nil {
@@ -180,8 +202,13 @@ func startServer() (string, error) {
 			http.Error(w, "invalid config payload", http.StatusBadRequest)
 			return
 		}
+		normalizedBaseURL, err := normalizeBaseURL(input.BaseURL)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		configLock.Lock()
-		config.BaseURL = input.BaseURL
+		config.BaseURL = normalizedBaseURL
 		config.Model = input.Model
 		if input.ClearAPIKey {
 			config.APIKey = ""
