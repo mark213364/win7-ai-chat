@@ -40,6 +40,51 @@ var (
 	getWindowThreadProcessID = syscall.NewLazyDLL("user32.dll").NewProc("GetWindowThreadProcessId")
 )
 
+type shellFileOperationInfo struct {
+	Window uintptr
+	Operation uint32
+	From *uint16
+	To *uint16
+	Flags uint16
+	Aborted int32
+	NameMappings uintptr
+	ProgressTitle *uint16
+}
+
+var (
+	shell32 = syscall.NewLazyDLL("shell32.dll")
+	shFileOperationW = shell32.NewProc("SHFileOperationW")
+	getFileAttributesW = processKernel32.NewProc("GetFileAttributesW")
+)
+
+func isReparsePoint(path string) bool {
+	name, err := syscall.UTF16PtrFromString(path)
+	if err != nil { return true }
+	attributes, _, callErr := getFileAttributesW.Call(uintptr(unsafe.Pointer(name)))
+	if attributes == ^uintptr(0) && callErr != syscall.Errno(0) { return true }
+	return uint32(attributes)&0x00000400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT
+}
+
+// moveFileToRecycleBin uses SHFileOperationW with FOF_ALLOWUNDO.
+// It never falls back to os.Remove or permanent deletion.
+func moveFileToRecycleBin(path string) error {
+	if err := syscall.LoadDLL("shell32.dll"); err != nil { return err }
+	from, err := syscall.UTF16FromString(path)
+	if err != nil { return err }
+	// SHFileOperation requires a double-NUL-terminated source list.
+	from = append(from, 0)
+	info := shellFileOperationInfo{
+		Operation: 3, // FO_DELETE
+		From: &from[0],
+		Flags: 0x0040 | 0x0010 | 0x0400 | 0x0004, // ALLOWUNDO | NOCONFIRMATION | NOERRORUI | SILENT
+	}
+	result, _, callErr := shFileOperationW.Call(uintptr(unsafe.Pointer(&info)))
+	if result != 0 { return fmt.Errorf("Windows не смогла переместить файл в Корзину (код %d)", result) }
+	if info.Aborted != 0 { return errors.New("операция перемещения в Корзину была отменена Windows") }
+	if callErr != syscall.Errno(0) { /* SHFileOperation reports its status as the return value. */ }
+	return nil
+}
+
 func enumerateProcesses() ([]processInfo, error) {
 	handle, _, callErr := createToolhelp32Snapshot.Call(0x00000002, 0)
 	if handle == ^uintptr(0) {
