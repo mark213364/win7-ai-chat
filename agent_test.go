@@ -86,9 +86,13 @@ func TestAgentStopsAtStepLimit(t *testing.T) {
 
 func TestAgentHonorsCancellation(t *testing.T) {
 	entered := make(chan struct{})
+	releaseHandler := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		close(entered)
-		<-r.Context().Done()
+		select {
+		case <-r.Context().Done():
+		case <-releaseHandler:
+		}
 	}))
 	defer server.Close()
 
@@ -104,7 +108,6 @@ func TestAgentHonorsCancellation(t *testing.T) {
 		t.Fatal("provider request did not start")
 	}
 	cancel()
-	server.CloseClientConnections()
 	select {
 	case err := <-done:
 		if err == nil {
@@ -113,4 +116,5 @@ func TestAgentHonorsCancellation(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("agent did not stop after cancellation")
 	}
+	close(releaseHandler)
 }
