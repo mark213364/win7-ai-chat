@@ -8,6 +8,8 @@ import (
 	"time"
 )
 
+type toolApprovalGrantedKey struct{}
+
 type approvalRequest struct {
 	ID         string    `json:"id"`
 	RunID      string    `json:"run_id,omitempty"`
