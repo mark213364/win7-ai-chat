@@ -108,6 +108,15 @@ var agentToolRegistry = map[string]registeredAgentTool{
 			return map[string]interface{}{"drives": drives, "count": len(drives)}, nil
 		},
 	),
+	"find_files": functionTool(
+		"find_files", "Ищет файлы и папки по части имени внутри выбранного корня. Не читает содержимое; ограничивает глубину и число проверок.",
+		objectSchema(map[string]interface{}{
+			"root": map[string]interface{}{"type":"string", "description":"Абсолютный путь к диску или папке"},
+			"query": map[string]interface{}{"type":"string", "description":"Часть имени файла или папки"},
+			"max_depth": map[string]interface{}{"type":"integer", "minimum":1, "maximum":6},
+		}, "root", "query"), "L0", "filesystem.search",
+		executeFindFiles,
+	),
 	"list_processes": functionTool(
 		"list_processes", "Показывает список процессов: PID, PID родителя и имя исполняемого файла. Не открывает процессы и не меняет их состояние.",
 		objectSchema(map[string]interface{}{}), "L0", "process.metadata.read", executeListProcesses,
@@ -243,6 +252,70 @@ func executeReadTextFile(ctx context.Context, raw string) (interface{}, error) {
 	if !utf8.Valid(data) || strings.IndexByte(string(data), 0) >= 0 { return nil, errors.New("файл не распознан как безопасный UTF-8 текст") }
 	if err := ctx.Err(); err != nil { return nil, err }
 	return map[string]interface{}{"path":path, "content":string(data), "bytes":len(data)}, nil
+}
+
+type searchEntry struct {
+	Path string `json:"path"`
+	Kind string `json:"kind"`
+	Size int64 `json:"size,omitempty"`
+	Modified string `json:"modified,omitempty"`
+}
+
+const (
+	maxSearchResults = 100
+	maxSearchVisited = 10000
+	maxSearchDepth = 6
+)
+
+func executeFindFiles(ctx context.Context, raw string) (interface{}, error) {
+	var args struct {
+		Root string `json:"root"`
+		Query string `json:"query"`
+		MaxDepth int `json:"max_depth"`
+	}
+	if err := decodeStrictArguments(raw, &args); err != nil { return nil, err }
+	query := strings.TrimSpace(args.Query)
+	if query == "" || len(query) > 128 { return nil, errors.New("поисковый запрос должен содержать от 1 до 128 символов") }
+	root, err := resolveReadablePath(args.Root)
+	if err != nil { return nil, err }
+	info, err := os.Stat(root)
+	if err != nil { return nil, err }
+	if !info.IsDir() { return nil, errors.New("корень поиска должен быть папкой или диском") }
+	depthLimit := args.MaxDepth
+	if depthLimit == 0 { depthLimit = 4 }
+	if depthLimit < 1 { depthLimit = 1 }
+	if depthLimit > maxSearchDepth { depthLimit = maxSearchDepth }
+	matches := make([]searchEntry, 0, 16)
+	visited := 0
+	truncated := false
+	walkErr := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+		if err := ctx.Err(); err != nil { return err }
+		if walkErr != nil { return nil }
+		visited++
+		if visited > maxSearchVisited { truncated = true; return filepath.SkipAll }
+		if path != root {
+			rel, relErr := filepath.Rel(root, path)
+			if relErr == nil {
+				depth := strings.Count(rel, string(os.PathSeparator)) + 1
+				if depth > depthLimit { if entry.IsDir() { return filepath.SkipDir }; return nil }
+			}
+			if isSensitivePath(path) { if entry.IsDir() { return filepath.SkipDir }; return nil }
+			if strings.Contains(strings.ToLower(entry.Name()), strings.ToLower(query)) {
+				item := searchEntry{Path:path, Kind:"file"}
+				if entry.IsDir() { item.Kind = "directory" }
+				if fileInfo, statErr := entry.Info(); statErr == nil {
+					item.Size = fileInfo.Size()
+					item.Modified = fileInfo.ModTime().Format(time.RFC3339)
+				}
+				matches = append(matches, item)
+				if len(matches) >= maxSearchResults { truncated = true; return filepath.SkipAll }
+			}
+		}
+		return nil
+	})
+	if walkErr != nil && ctx.Err() == nil { return nil, walkErr }
+	if err := ctx.Err(); err != nil { return nil, err }
+	return map[string]interface{}{"root":root, "query":query, "matches":matches, "count":len(matches), "visited":visited, "truncated":truncated}, nil
 }
 
 func minInt(a, b int) int { if a < b { return a }; return b }
