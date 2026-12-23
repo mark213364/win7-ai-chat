@@ -44,7 +44,7 @@ func functionTool(name, description string, schema map[string]interface{}, risk,
 }
 
 // The registry is the single source of truth for provider schemas, policy metadata
-// and execution handlers. All currently registered tools are read-only (L0).
+// and execution handlers. State-changing tools require explicit one-time approval.
 var agentToolRegistry = map[string]registeredAgentTool{
 	"get_current_time": functionTool(
 		"get_current_time", "Возвращает текущие локальные дату и время компьютера.",
