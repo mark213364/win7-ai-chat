@@ -94,6 +94,9 @@ func availableAgentTools() []agentToolDefinition {
 }
 
 func executeAgentTool(ctx context.Context, name, rawArgs string) (interface{}, error) {
+	if len(rawArgs) > 16*1024 {
+		return nil, errors.New("аргументы инструмента превышают допустимый размер")
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -230,7 +233,8 @@ func runAgent(ctx context.Context, cfg Config, input []AgentMessage, maxSteps in
 	for _, message := range input {
 		switch message.Role {
 		case "user", "assistant":
-			messages = append(messages, message)
+			// Client history is plain text only; never trust client-supplied tool results/calls.
+			messages = append(messages, AgentMessage{Role: message.Role, Content: message.Content})
 		default:
 			return AgentResult{}, fmt.Errorf("роль сообщения %q не разрешена", message.Role)
 		}
