@@ -103,35 +103,39 @@ func executeAgentTool(ctx context.Context, name, rawArgs string) (interface{}, e
 		if err := decodeStrictArguments(rawArgs, &args); err != nil {
 			return nil, err
 		}
-		if len(args) != 0 {
-			return nil, errors.New("инструмент не принимает аргументы")
+		if args == nil || len(args) != 0 {
+			return nil, errors.New("инструмент не принимает аргументы и ожидает пустой объект")
 		}
 		return map[string]string{"local_time": time.Now().Format(time.RFC3339)}, nil
 	case "calculator":
 		var args struct {
 			Operation string  `json:"operation"`
-			A         float64 `json:"a"`
-			B         float64 `json:"b"`
+			A         *float64 `json:"a"`
+			B         *float64 `json:"b"`
 		}
 		if err := decodeStrictArguments(rawArgs, &args); err != nil {
 			return nil, err
 		}
-		if math.IsNaN(args.A) || math.IsInf(args.A, 0) || math.IsNaN(args.B) || math.IsInf(args.B, 0) {
+		if args.A == nil || args.B == nil {
+			return nil, errors.New("для calculator обязательны числовые аргументы a и b")
+		}
+		a, b := *args.A, *args.B
+		if math.IsNaN(a) || math.IsInf(a, 0) || math.IsNaN(b) || math.IsInf(b, 0) {
 			return nil, errors.New("аргументы должны быть конечными числами")
 		}
 		var value float64
 		switch args.Operation {
 		case "add":
-			value = args.A + args.B
+			value = a + b
 		case "subtract":
-			value = args.A - args.B
+			value = a - b
 		case "multiply":
-			value = args.A * args.B
+			value = a * b
 		case "divide":
-			if args.B == 0 {
+			if b == 0 {
 				return nil, errors.New("деление на ноль")
 			}
-			value = args.A / args.B
+			value = a / b
 		default:
 			return nil, errors.New("неизвестная операция")
 		}
