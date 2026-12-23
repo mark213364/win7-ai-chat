@@ -29,3 +29,7 @@ func desktopScreenInfo() (map[string]interface{}, error) {
 func showStartupError(message string) {
 	println("Win7 AI Chat:", message)
 }
+
+func captureDesktopPNG() ([]byte, int, int, error) {
+ return nil, 0, 0, errors.New("захват экрана доступен только в Windows")
+}

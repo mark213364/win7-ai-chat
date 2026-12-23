@@ -153,6 +153,7 @@
     <div>
       <button class="btn secondary" onclick="clearChat()">Очистить</button>
       <button class="btn secondary" onclick="toggleAudit()">Журнал</button>
+      <button class="btn secondary" id="screenBtn" onclick="analyzeScreen()">Анализ экрана</button>
       <button class="btn" onclick="openSettings()">Настройки</button>
     </div>
   </header>
@@ -324,6 +325,31 @@
           }
         } catch (_) {}
         await new Promise(resolve => setTimeout(resolve, 800));
+      }
+    }
+
+
+    async function analyzeScreen() {
+      if (currentRunID) { addSystem('Сначала дождитесь завершения текущего запроса агента.'); return; }
+      const accepted = window.confirm('Сделать снимок всего рабочего стола и отправить его выбранному AI-провайдеру для анализа? Изображение не сохраняется приложением, но будет передано внешнему сервису. Продолжить?');
+      if (!accepted) return;
+      const button = document.getElementById('screenBtn');
+      button.disabled = true;
+      button.textContent = 'Анализирую экран...';
+      addSystem('Получаю снимок экрана и отправляю его провайдеру. Не переключайте окна во время захвата.');
+      try {
+        const res = await fetch('/api/screen/analyze', {
+          method: 'POST',
+          headers: { 'X-App-Token': appToken }
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'HTTP ' + res.status);
+        addMessage('assistant', 'Анализ экрана (' + data.width + '×' + data.height + '):\n' + data.analysis);
+      } catch (e) {
+        addSystem('Не удалось проанализировать экран: ' + e.message + '. Убедитесь, что выбранная модель поддерживает изображения (vision).');
+      } finally {
+        button.disabled = false;
+        button.textContent = 'Анализ экрана';
       }
     }
 

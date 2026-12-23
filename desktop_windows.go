@@ -5,6 +5,9 @@ package main
 
 import (
 	"errors"
+	"bytes"
+	"image"
+	"image/png"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -93,4 +96,76 @@ func showStartupError(message string) {
 	caption, err := syscall.UTF16PtrFromString("Win7 AI Chat")
 	if err != nil { return }
 	desktopMessageBox.Call(0, uintptr(unsafe.Pointer(text)), uintptr(unsafe.Pointer(caption)), 0x10)
+}
+
+type desktopBitmapInfoHeader struct {
+ Size uint32
+ Width int32
+ Height int32
+ Planes uint16
+ BitCount uint16
+ Compression uint32
+ SizeImage uint32
+ XPelsPerMeter int32
+ YPelsPerMeter int32
+ ClrUsed uint32
+ ClrImportant uint32
+}
+type desktopBitmapInfo struct {
+ Header desktopBitmapInfoHeader
+ Colors [1]uint32
+}
+var desktopGDI32 = syscall.NewLazyDLL("gdi32.dll")
+var (
+ desktopCreateCompatibleDC = desktopGDI32.NewProc("CreateCompatibleDC")
+ desktopCreateCompatibleBitmap = desktopGDI32.NewProc("CreateCompatibleBitmap")
+ desktopSelectObject = desktopGDI32.NewProc("SelectObject")
+ desktopStretchBlt = desktopGDI32.NewProc("StretchBlt")
+ desktopGetDIBits = desktopGDI32.NewProc("GetDIBits")
+ desktopDeleteObject = desktopGDI32.NewProc("DeleteObject")
+ desktopDeleteDC = desktopGDI32.NewProc("DeleteDC")
+ desktopSetStretchBltMode = desktopGDI32.NewProc("SetStretchBltMode")
+ desktopReleaseDC = desktopUser32.NewProc("ReleaseDC")
+)
+
+// captureDesktopPNG captures the interactive user's desktop without writing it to disk.
+func captureDesktopPNG() ([]byte, int, int, error) {
+ sw, _, _ := desktopGetSystemMetrics.Call(0)
+ sh, _, _ := desktopGetSystemMetrics.Call(1)
+ if sw == 0 || sh == 0 { return nil, 0, 0, errors.New("не удалось определить размер рабочего стола") }
+ width, height := int(sw), int(sh)
+ scale := 1.0
+ if float64(width) > 1600 { scale = 1600 / float64(width) }
+ if float64(height)*scale > 900 { scale = 900 / float64(height) }
+ outW, outH := int(float64(width)*scale), int(float64(height)*scale)
+ if outW < 1 || outH < 1 || outW*outH > 1600*900 { return nil, 0, 0, errors.New("недопустимый размер снимка экрана") }
+ getDC := desktopUser32.NewProc("GetDC")
+ screenDC, _, _ := getDC.Call(0)
+ if screenDC == 0 { return nil, 0, 0, errors.New("GetDC failed") }
+ defer desktopReleaseDC.Call(0, screenDC)
+ memoryDC, _, _ := desktopCreateCompatibleDC.Call(screenDC)
+ if memoryDC == 0 { return nil, 0, 0, errors.New("CreateCompatibleDC failed") }
+ defer desktopDeleteDC.Call(memoryDC)
+ bitmap, _, _ := desktopCreateCompatibleBitmap.Call(screenDC, uintptr(outW), uintptr(outH))
+ if bitmap == 0 { return nil, 0, 0, errors.New("CreateCompatibleBitmap failed") }
+ defer desktopDeleteObject.Call(bitmap)
+ previous, _, _ := desktopSelectObject.Call(memoryDC, bitmap)
+ if previous == 0 { return nil, 0, 0, errors.New("SelectObject failed") }
+ desktopSetStretchBltMode.Call(memoryDC, 4)
+ copied, _, _ := desktopStretchBlt.Call(memoryDC, 0, 0, uintptr(outW), uintptr(outH), screenDC, 0, 0, sw, sh, 0x00CC0020|0x40000000)
+ desktopSelectObject.Call(memoryDC, previous)
+ if copied == 0 { return nil, 0, 0, errors.New("StretchBlt failed to capture desktop") }
+ pixels := make([]byte, outW*outH*4)
+ info := desktopBitmapInfo{Header: desktopBitmapInfoHeader{
+  Size:uint32(unsafe.Sizeof(desktopBitmapInfoHeader{})), Width:int32(outW), Height:-int32(outH),
+  Planes:1, BitCount:32, Compression:0, SizeImage:uint32(len(pixels)),
+ }}
+ lines, _, _ := desktopGetDIBits.Call(memoryDC, bitmap, 0, uintptr(outH), uintptr(unsafe.Pointer(&pixels[0])), uintptr(unsafe.Pointer(&info)), 0)
+ if lines == 0 { return nil, 0, 0, errors.New("GetDIBits failed") }
+ rgba := image.NewRGBA(image.Rect(0,0,outW,outH))
+ for i:=0;i<len(pixels);i+=4 { rgba.Pix[i],rgba.Pix[i+1],rgba.Pix[i+2],rgba.Pix[i+3]=pixels[i+2],pixels[i+1],pixels[i],255 }
+ var output bytes.Buffer
+ if err:=png.Encode(&output,rgba);err!=nil{return nil,0,0,err}
+ if output.Len()>8*1024*1024{return nil,0,0,errors.New("снимок экрана превышает лимит 8 МиБ")}
+ return output.Bytes(),outW,outH,nil
 }
