@@ -104,6 +104,7 @@ func TestAgentHonorsCancellation(t *testing.T) {
 		t.Fatal("provider request did not start")
 	}
 	cancel()
+	server.CloseClientConnections()
 	select {
 	case err := <-done:
 		if err == nil {
