@@ -162,10 +162,11 @@ func isSensitivePath(path string) bool {
 	}
 	parts := strings.FieldsFunc(clean, func(r rune) bool { return r == '\\' || r == '/' })
 	for i, part := range parts {
-		if part == "system32" && i > 0 && parts[i-1] == "windows" { return true }
-		if part == "config" && i > 1 && parts[i-1] == "system32" && parts[i-2] == "windows" { return true }
-		if part == "microsoft\\crypto" || part == "microsoft/crypto" { return true }
-		if part == "login data" || part == "cookies" || part == "web data" { return true }
+		if blockedNames[part] || part == "user data" { return true }
+		if part == "system32" || part == "syswow64" || part == "winsxs" || part == "system" {
+			if i > 0 && parts[i-1] == "windows" { return true }
+		}
+		if part == "crypto" && i > 0 && parts[i-1] == "microsoft" { return true }
 	}
 	return false
 }
