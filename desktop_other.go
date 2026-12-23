@@ -1,0 +1,26 @@
+//go:build !windows
+// +build !windows
+
+package main
+
+import "errors"
+
+type desktopWindowInfo struct {
+	HWND uintptr `json:"hwnd"`
+	PID uint32 `json:"pid"`
+	Process string `json:"process"`
+	Title string `json:"title"`
+	Left int32 `json:"left"`
+	Top int32 `json:"top"`
+	Right int32 `json:"right"`
+	Bottom int32 `json:"bottom"`
+	Foreground bool `json:"foreground"`
+}
+
+func enumerateDesktopWindows() ([]desktopWindowInfo, error) {
+	return nil, errors.New("просмотр окон доступен только в Windows")
+}
+
+func desktopScreenInfo() (map[string]interface{}, error) {
+	return nil, errors.New("информация о рабочем столе доступна только в Windows")
+}

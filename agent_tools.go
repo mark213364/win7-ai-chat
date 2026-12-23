@@ -156,6 +156,30 @@ var agentToolRegistry = map[string]registeredAgentTool{
 			"expected_name": map[string]interface{}{"type":"string", "description":"Имя процесса из list_processes для защиты от повторного использования PID"},
 		}, "pid", "expected_name"), "L2", "process.window.close", executeRequestCloseProcess,
 	),
+	"list_windows": functionTool(
+		"list_windows", "Показывает видимые окна рабочего стола: заголовок, процесс, PID и координаты. Только чтение, максимум 128 окон.",
+		objectSchema(map[string]interface{}{}), "L0", "desktop.windows.read",
+		func(ctx context.Context, raw string) (interface{}, error) {
+			var args map[string]interface{}
+			if err := decodeStrictArguments(raw, &args); err != nil { return nil, err }
+			if args == nil || len(args) != 0 { return nil, errors.New("инструмент не принимает аргументы") }
+			if err := ctx.Err(); err != nil { return nil, err }
+			windows, err := enumerateDesktopWindows()
+			if err != nil { return nil, err }
+			return map[string]interface{}{"windows": windows, "count": len(windows)}, nil
+		},
+	),
+	"get_screen_info": functionTool(
+		"get_screen_info", "Возвращает разрешение рабочего стола и PID активного окна. Не делает снимок экрана.",
+		objectSchema(map[string]interface{}{}), "L0", "desktop.screen.read",
+		func(ctx context.Context, raw string) (interface{}, error) {
+			var args map[string]interface{}
+			if err := decodeStrictArguments(raw, &args); err != nil { return nil, err }
+			if args == nil || len(args) != 0 { return nil, errors.New("инструмент не принимает аргументы") }
+			if err := ctx.Err(); err != nil { return nil, err }
+			return desktopScreenInfo()
+		},
+	),
 	"list_processes": functionTool(
 		"list_processes", "Показывает список процессов: PID, PID родителя и имя исполняемого файла. Не открывает процессы и не меняет их состояние.",
 		objectSchema(map[string]interface{}{}), "L0", "process.metadata.read", executeListProcesses,

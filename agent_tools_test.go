@@ -27,7 +27,7 @@ func TestAgentRegistryContainsReadOnlyWindowsTools(t *testing.T) {
 			t.Errorf("%s must reject unknown arguments", definition.Function.Name)
 		}
 	}
-	for _, name := range []string{"calculator", "get_current_time", "list_directory", "read_text_file", "list_processes", "list_drives", "find_files", "create_text_file", "replace_text_file", "request_close_process", "move_file_to_recycle_bin", "inspect_signed_program", "launch_signed_program"} {
+	for _, name := range []string{"calculator", "get_current_time", "list_directory", "read_text_file", "list_processes", "list_drives", "find_files", "create_text_file", "replace_text_file", "request_close_process", "move_file_to_recycle_bin", "inspect_signed_program", "launch_signed_program", "list_windows", "get_screen_info"} {
 		if !found[name] { t.Errorf("tool %q is not registered", name) }
 	}
 }
