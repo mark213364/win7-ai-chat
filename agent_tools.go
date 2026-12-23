@@ -131,6 +131,12 @@ var agentToolRegistry = map[string]registeredAgentTool{
 		}, "root", "query"), "L0", "filesystem.search",
 		executeFindFiles,
 	),
+	"move_file_to_recycle_bin": functionTool(
+		"move_file_to_recycle_bin", "Перемещает один обычный файл в Корзину Windows; постоянное удаление запрещено. Требует подтверждения.",
+		objectSchema(map[string]interface{}{
+			"path": map[string]interface{}{"type":"string", "description":"Абсолютный путь к одному файлу для перемещения в Корзину"},
+		}, "path"), "L2", "filesystem.file.recycle", executeMoveFileToRecycleBin,
+	),
 	"request_close_process": functionTool(
 		"request_close_process", "Просит приложение закрыть свои окна штатным сообщением WM_CLOSE. Не завершает процесс принудительно; требует подтверждения.",
 		objectSchema(map[string]interface{}{
@@ -408,6 +414,44 @@ func executeFindFiles(ctx context.Context, raw string) (interface{}, error) {
 }
 
 func minInt(a, b int) int { if a < b { return a }; return b }
+
+func resolveDeletableFile(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > 4096 || !filepath.IsAbs(raw) {
+		return "", errors.New("требуется абсолютный путь допустимой длины")
+	}
+	target := filepath.Clean(raw)
+	if isSensitivePath(target) {
+		return "", errors.New("удаление из чувствительной или системной области запрещено")
+	}
+	parent, err := filepath.EvalSymlinks(filepath.Dir(target))
+	if err != nil {
+		return "", fmt.Errorf("родительская папка недоступна: %w", err)
+	}
+	resolved := filepath.Join(parent, filepath.Base(target))
+	if isSensitivePath(resolved) {
+		return "", errors.New("удаление из чувствительной области запрещено")
+	}
+	info, err := os.Lstat(resolved)
+	if err != nil { return "", err }
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return "", errors.New("разрешено перемещать в Корзину только обычные файлы без ссылок")
+	}
+	if isReparsePoint(resolved) {
+		return "", errors.New("файлы-точки повторной обработки Windows запрещены")
+	}
+	return resolved, nil
+}
+
+func executeMoveFileToRecycleBin(ctx context.Context, raw string) (interface{}, error) {
+	var args struct { Path string `json:"path"` }
+	if err := decodeStrictArguments(raw, &args); err != nil { return nil, err }
+	target, err := resolveDeletableFile(args.Path)
+	if err != nil { return nil, err }
+	if err := ctx.Err(); err != nil { return nil, err }
+	if err := moveFileToRecycleBin(target); err != nil { return nil, err }
+	return map[string]interface{}{"path":target, "recycled":true, "permanent":false}, nil
+}
 
 func executeRequestCloseProcess(ctx context.Context, raw string) (interface{}, error) {
 	var args struct {
