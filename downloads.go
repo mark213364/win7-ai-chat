@@ -61,7 +61,7 @@ func downloadVerifiedInstaller(ctx context.Context, rawURL, expectedHash string)
   Timeout: 3 * time.Minute,
   CheckRedirect: func(req *http.Request, via []*http.Request) error {
    if len(via) >= 5 { return errors.New("слишком много перенаправлений") }
-   if req.URL.Scheme != "https" || !allowedInstallerHost(req.URL.Hostname()) || req.URL.User != nil {
+   if req.URL.Scheme != "https" || !allowedInstallerHost(req.URL.Hostname()) || req.URL.User != nil || (req.URL.Port() != "" && req.URL.Port() != "443") {
     return errors.New("перенаправление ведёт на запрещённый домен")
    }
    return nil

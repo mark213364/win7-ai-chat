@@ -36,3 +36,6 @@ func captureDesktopPNG() ([]byte, int, int, error) {
 
 func desktopClickAt(x, y int, button string) error { return errors.New("управление мышью доступно только в Windows") }
 func desktopTypeUnicode(value string) error { return errors.New("ввод с клавиатуры доступен только в Windows") }
+
+func showOverlayCursorAt(x,y int) error { return errors.New("overlay-курсор доступен только в Windows") }
+func hideOverlayCursor() error { return errors.New("overlay-курсор доступен только в Windows") }

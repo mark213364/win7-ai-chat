@@ -212,6 +212,25 @@ var agentToolRegistry = map[string]registeredAgentTool{
 			"expected_sha256":map[string]interface{}{"type":"string","minLength":64,"maxLength":64},
 		}, "path", "expected_sha256"), "L2", "installer.run", executeRunQuarantinedInstaller,
 	),
+	"plugin_http_get": functionTool(
+		"plugin_http_get", "Выполняет GET-запрос к настроенному GitHub, Cloudflare или Generic REST плагину. Доступен только закреплённый домен, ответ ограничен 1 МиБ.",
+		objectSchema(map[string]interface{}{"plugin":map[string]interface{}{"type":"string","enum":[]string{"github","cloudflare","generic_rest"}},"path":map[string]interface{}{"type":"string"}}, "plugin","path"),
+		"L0", "plugins.api.read", executePluginGet,
+	),
+	"plugin_http_post": functionTool(
+		"plugin_http_post", "Выполняет POST с JSON-телом до 64 КиБ к настроенному плагину. Требует отдельного подтверждения.",
+		objectSchema(map[string]interface{}{"plugin":map[string]interface{}{"type":"string","enum":[]string{"github","cloudflare","generic_rest"}},"path":map[string]interface{}{"type":"string"},"body":map[string]interface{}{"type":"string","maxLength":65536}}, "plugin","path","body"),
+		"L2", "plugins.api.write", executePluginPost,
+	),
+	"show_overlay_cursor": functionTool(
+		"show_overlay_cursor", "Показывает отдельный визуальный маркер AI на экране в указанных координатах. Не перемещает физическую мышь и не выполняет щелчок.",
+		objectSchema(map[string]interface{}{"x":map[string]interface{}{"type":"integer","minimum":0},"y":map[string]interface{}{"type":"integer","minimum":0}}, "x","y"),
+		"L0", "desktop.overlay.show", executeShowOverlayCursor,
+	),
+	"hide_overlay_cursor": functionTool(
+		"hide_overlay_cursor", "Скрывает отдельный визуальный маркер AI. Не влияет на физический указатель мыши.",
+		objectSchema(map[string]interface{}{}), "L0", "desktop.overlay.hide", executeHideOverlayCursor,
+	),
 	"list_processes": functionTool(
 		"list_processes", "Показывает список процессов: PID, PID родителя и имя исполняемого файла. Не открывает процессы и не меняет их состояние.",
 		objectSchema(map[string]interface{}{}), "L0", "process.metadata.read", executeListProcesses,

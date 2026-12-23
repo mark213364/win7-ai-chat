@@ -50,6 +50,7 @@ func init() {
 	configPath = filepath.Join(filepath.Dir(exe), "config.json")
 	secretPath = filepath.Join(filepath.Dir(exe), "api-key.dat")
 	initializeAuditPath(filepath.Dir(exe))
+	initializePluginConfig(filepath.Dir(exe))
 	loadConfig()
 }
 
@@ -248,6 +249,28 @@ func startServer() (string, error) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+
+
+	mux.HandleFunc("/api/plugins", func(w http.ResponseWriter,r *http.Request){
+		if r.Header.Get("X-App-Token")!=sessionToken { http.Error(w,"forbidden",http.StatusForbidden);return }
+		if r.Method!=http.MethodGet { http.Error(w,"method not allowed",http.StatusMethodNotAllowed);return }
+		w.Header().Set("Content-Type","application/json");w.Header().Set("Cache-Control","no-store")
+		_ = json.NewEncoder(w).Encode(pluginSettingsStatus())
+	})
+	mux.HandleFunc("/api/plugins/save", func(w http.ResponseWriter,r *http.Request){
+		if r.Header.Get("X-App-Token")!=sessionToken { http.Error(w,"forbidden",http.StatusForbidden);return }
+		if r.Method!=http.MethodPost { http.Error(w,"method not allowed",http.StatusMethodNotAllowed);return }
+		r.Body=http.MaxBytesReader(w,r.Body,32*1024)
+		var input pluginSettings
+		if err:=json.NewDecoder(r.Body).Decode(&input);err!=nil { http.Error(w,"invalid plugin settings",http.StatusBadRequest);return }
+		current:=pluginSnapshot()
+		if input.GitHubToken=="" { input.GitHubToken=current.GitHubToken }
+		if input.CloudflareToken=="" { input.CloudflareToken=current.CloudflareToken }
+		if input.GenericToken=="" { input.GenericToken=current.GenericToken }
+		if input.GenericBaseURL=="" { input.GenericBaseURL=current.GenericBaseURL }
+		if err:=pluginSettingsError(savePluginSettings(input));err!=nil { http.Error(w,err.Error(),http.StatusBadRequest);return }
+		w.Header().Set("Content-Type","application/json");_,_=w.Write([]byte(`{"ok":true}`))
 	})
 
 	mux.HandleFunc("/api/audit", func(w http.ResponseWriter, r *http.Request) {

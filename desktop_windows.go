@@ -13,6 +13,8 @@ import (
 	"unsafe"
 	"runtime"
 	"unicode/utf16"
+ "sync"
+ "time"
 )
 
 type desktopWindowInfo struct {
@@ -170,4 +172,133 @@ func captureDesktopPNG() ([]byte, int, int, error) {
  if err:=png.Encode(&output,rgba);err!=nil{return nil,0,0,err}
  if output.Len()>8*1024*1024{return nil,0,0,errors.New("снимок экрана превышает лимит 8 МиБ")}
  return output.Bytes(),outW,outH,nil
+}
+
+
+type overlayPaintStruct struct { HDC uintptr; Erase int32; Paint desktopRect; Restore int32; IncUpdate int32; Reserved [32]byte }
+type overlayWindowClass struct {
+ Size uint32; Style uint32; WndProc uintptr; ClsExtra int32; WndExtra int32
+ Instance uintptr; Icon uintptr; Cursor uintptr; Background uintptr
+ MenuName *uint16; ClassName *uint16; SmallIcon uintptr
+}
+type overlayMessage struct { Hwnd uintptr; Message uint32; WParam uintptr; LParam uintptr; Time uint32; Point struct{X,Y int32}; Private uint32 }
+var (
+ overlayOnce sync.Once
+ overlayReady = make(chan error,1)
+ overlayLock sync.Mutex
+ overlayHWND uintptr
+ overlayUser32 = syscall.NewLazyDLL("user32.dll")
+ overlayKernel32 = syscall.NewLazyDLL("kernel32.dll")
+ overlayGDI32 = syscall.NewLazyDLL("gdi32.dll")
+ overlayRegisterClass = overlayUser32.NewProc("RegisterClassExW")
+ overlayCreateWindow = overlayUser32.NewProc("CreateWindowExW")
+ overlayDefWindowProc = overlayUser32.NewProc("DefWindowProcW")
+ overlaySetLayered = overlayUser32.NewProc("SetLayeredWindowAttributes")
+ overlayShowWindow = overlayUser32.NewProc("ShowWindow")
+ overlaySetWindowPos = overlayUser32.NewProc("SetWindowPos")
+ overlayInvalidateRect = overlayUser32.NewProc("InvalidateRect")
+ overlayUpdateWindow = overlayUser32.NewProc("UpdateWindow")
+ overlayGetMessage = overlayUser32.NewProc("GetMessageW")
+ overlayTranslateMessage = overlayUser32.NewProc("TranslateMessage")
+ overlayDispatchMessage = overlayUser32.NewProc("DispatchMessageW")
+ overlayBeginPaint = overlayUser32.NewProc("BeginPaint")
+ overlayEndPaint = overlayUser32.NewProc("EndPaint")
+ overlayFillRect = overlayUser32.NewProc("FillRect")
+ overlayCreateBrush = overlayGDI32.NewProc("CreateSolidBrush")
+ overlayCreatePen = overlayGDI32.NewProc("CreatePen")
+ overlaySelectObject = overlayGDI32.NewProc("SelectObject")
+ overlayEllipse = overlayGDI32.NewProc("Ellipse")
+ overlayMoveTo = overlayGDI32.NewProc("MoveToEx")
+ overlayLineTo = overlayGDI32.NewProc("LineTo")
+ overlayDeleteObject = overlayGDI32.NewProc("DeleteObject")
+ overlayGetModuleHandle = overlayKernel32.NewProc("GetModuleHandleW")
+ overlayWndProc uintptr
+)
+
+func overlayWindowProcedure(hwnd uintptr, message uintptr, wparam, lparam uintptr) uintptr {
+ if message == 0x000F { // WM_PAINT
+  var ps overlayPaintStruct
+  hdc,_,_:=overlayBeginPaint.Call(hwnd,uintptr(unsafe.Pointer(&ps)))
+  brush,_,_:=overlayCreateBrush.Call(0x00FF00FF)
+  rect:=desktopRect{0,0,48,48}
+  overlayFillRect.Call(hdc,uintptr(unsafe.Pointer(&rect)),brush)
+  overlayDeleteObject.Call(brush)
+  pen,_,_:=overlayCreatePen.Call(0,3,0x0000FFFF)
+  old,_,_:=overlaySelectObject.Call(hdc,pen)
+  overlayEllipse.Call(hdc,8,8,40,40)
+  overlayMoveTo.Call(hdc,24,1,0)
+  overlayLineTo.Call(hdc,24,47)
+  overlayMoveTo.Call(hdc,1,24,0)
+  overlayLineTo.Call(hdc,47,24)
+  overlaySelectObject.Call(hdc,old)
+  overlayDeleteObject.Call(pen)
+  overlayEndPaint.Call(hwnd,uintptr(unsafe.Pointer(&ps)))
+  return 0
+ }
+ if message==0x0014 { return 1 } // WM_ERASEBKGND
+ result,_,_:=overlayDefWindowProc.Call(hwnd,uintptr(message),wparam,lparam)
+ return result
+}
+
+func overlayMessageLoop() {
+ runtime.LockOSThread()
+ className,_:=syscall.UTF16PtrFromString("Win7AIOverlayCursor")
+ overlayWndProc=syscall.NewCallback(overlayWindowProcedure)
+ instance,_,_:=overlayGetModuleHandle.Call(0)
+ brush,_,_:=overlayCreateBrush.Call(0x00FF00FF)
+ class:=overlayWindowClass{Size:uint32(unsafe.Sizeof(overlayWindowClass{})),WndProc:overlayWndProc,Instance:instance,Background:brush,ClassName:className}
+ atom,_,_:=overlayRegisterClass.Call(uintptr(unsafe.Pointer(&class)))
+ if atom==0 { overlayReady<-errors.New("не удалось зарегистрировать класс overlay-курсора"); return }
+ title,_:=syscall.UTF16PtrFromString("AI target cursor")
+ hwnd,_,_:=overlayCreateWindow.Call(
+  0x00080000|0x00000020|0x00000008|0x00000080, // layered, transparent, topmost, tool window
+  uintptr(unsafe.Pointer(className)),uintptr(unsafe.Pointer(title)),
+  0x80000000,0,0,48,48,0,0,instance,0,
+ )
+ if hwnd==0 { overlayReady<-errors.New("не удалось создать overlay-курсор"); return }
+ overlaySetLayered.Call(hwnd,0x00FF00FF,0,1) // color-key transparency
+ overlayLock.Lock();overlayHWND=hwnd;overlayLock.Unlock()
+ overlayReady<-nil
+ var msg overlayMessage
+ for {
+  result,_,_:=overlayGetMessage.Call(uintptr(unsafe.Pointer(&msg)),0,0,0)
+  if int32(result)<=0 { break }
+  overlayTranslateMessage.Call(uintptr(unsafe.Pointer(&msg)))
+  overlayDispatchMessage.Call(uintptr(unsafe.Pointer(&msg)))
+ }
+}
+
+func ensureOverlayCursor() (uintptr,error) {
+ overlayOnce.Do(func(){go overlayMessageLoop()})
+ select {
+ case err:=<-overlayReady:
+  if err!=nil{return 0,err}
+ case <-time.After(5*time.Second):
+  return 0,errors.New("тайм-аут запуска overlay-курсора")
+ default:
+ }
+ overlayLock.Lock();hwnd:=overlayHWND;overlayLock.Unlock()
+ if hwnd==0 {
+  select { case err:=<-overlayReady: if err!=nil{return 0,err}; case <-time.After(5*time.Second):return 0,errors.New("overlay-курсор не запустился") }
+  overlayLock.Lock();hwnd=overlayHWND;overlayLock.Unlock()
+ }
+ if hwnd==0{return 0,errors.New("окно overlay-курсора недоступно")}
+ return hwnd,nil
+}
+
+func showOverlayCursorAt(x,y int) error {
+ info,err:=desktopScreenInfo();if err!=nil{return err}
+ width:=info["width"].(int);height:=info["height"].(int)
+ if x<0||y<0||x>=width||y>=height{return errors.New("координаты overlay-курсора за пределами экрана")}
+ hwnd,err:=ensureOverlayCursor();if err!=nil{return err}
+ overlaySetWindowPos.Call(hwnd,^uintptr(0),uintptr(x-24),uintptr(y-24),48,48,0x0010|0x0040)
+ overlayInvalidateRect.Call(hwnd,0,1)
+ overlayUpdateWindow.Call(hwnd)
+ return nil
+}
+func hideOverlayCursor() error {
+ overlayLock.Lock();hwnd:=overlayHWND;overlayLock.Unlock()
+ if hwnd==0{return nil}
+ overlayShowWindow.Call(hwnd,0)
+ return nil
 }
