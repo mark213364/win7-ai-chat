@@ -164,3 +164,56 @@ func TestListDrivesAdapter(t *testing.T) {
 	if err != nil { t.Fatalf("enumerateDrives failed: %v", err) }
 	if len(drives) == 0 { t.Fatal("expected at least one logical drive") }
 }
+
+func TestWriteToolsRequireApprovalAndRespectCreateReplaceModes(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "draft.txt")
+	args := toolArgs(t, map[string]string{"path":path, "content":"first version"})
+	if _, err := executeRegisteredAgentTool(context.Background(), "create_text_file", args); err == nil {
+		t.Fatal("write tool must reject execution without approval")
+	}
+	approved := context.WithValue(context.Background(), toolApprovalGrantedKey{}, true)
+	if _, err := executeRegisteredAgentTool(approved, "create_text_file", args); err != nil {
+		t.Fatalf("create_text_file failed: %v", err)
+	}
+	if _, err := executeRegisteredAgentTool(approved, "create_text_file", args); err == nil {
+		t.Fatal("create_text_file must not overwrite an existing file")
+	}
+	replaceArgs := toolArgs(t, map[string]string{"path":path, "content":"second version"})
+	if _, err := executeRegisteredAgentTool(approved, "replace_text_file", replaceArgs); err != nil {
+		t.Fatalf("replace_text_file failed: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil { t.Fatal(err) }
+	if string(data) != "second version" { t.Fatalf("unexpected replacement content: %q", string(data)) }
+}
+
+func TestWriteToolsRejectSensitiveAndSymlinkTargets(t *testing.T) {
+	dir := t.TempDir()
+	secret := filepath.Join(dir, ".env")
+	if _, err := resolveWritableTarget(secret, false); err == nil {
+		t.Fatal("secret file path must be rejected")
+	}
+	real := filepath.Join(dir, "real.txt")
+	if err := os.WriteFile(real, []byte("safe"), 0600); err != nil { t.Fatal(err) }
+	link := filepath.Join(dir, "link.txt")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlinks unavailable on this platform: %v", err)
+	}
+	if _, err := resolveWritableTarget(link, true); err == nil {
+		t.Fatal("symlink target must be rejected")
+	}
+}
+
+func TestWriteToolsRejectOversizedAndInvalidText(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "file.txt")
+	oversized := toolArgs(t, map[string]string{"path":path, "content":strings.Repeat("x", maxTextFileBytes+1)})
+	if _, err := executeCreateTextFile(context.Background(), oversized); err == nil {
+		t.Fatal("oversized content must be rejected")
+	}
+	binary := toolArgs(t, map[string]string{"path":path, "content":"bad\x00text"})
+	if _, err := executeCreateTextFile(context.Background(), binary); err == nil {
+		t.Fatal("NUL-containing content must be rejected")
+	}
+}
