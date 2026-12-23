@@ -27,7 +27,7 @@ func TestAgentRegistryContainsReadOnlyWindowsTools(t *testing.T) {
 			t.Errorf("%s must reject unknown arguments", definition.Function.Name)
 		}
 	}
-	for _, name := range []string{"calculator", "get_current_time", "list_directory", "read_text_file", "list_processes"} {
+	for _, name := range []string{"calculator", "get_current_time", "list_directory", "read_text_file", "list_processes", "list_drives", "find_files"} {
 		if !found[name] { t.Errorf("tool %q is not registered", name) }
 	}
 }
@@ -127,4 +127,40 @@ func TestSensitiveWindowsAndCredentialPathsAreBlocked(t *testing.T) {
 	for _, path := range paths {
 		if !isSensitivePath(path) { t.Errorf("expected sensitive path to be blocked: %s", path) }
 	}
+}
+
+func TestFindFilesSearchesNamesAndSkipsSensitivePaths(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "docs"), 0700); err != nil { t.Fatal(err) }
+	if err := os.Mkdir(filepath.Join(root, ".aws"), 0700); err != nil { t.Fatal(err) }
+	for path, content := range map[string]string{
+		filepath.Join(root, "report-final.txt"): "visible",
+		filepath.Join(root, "docs", "report-notes.md"): "visible",
+		filepath.Join(root, ".aws", "report-credentials"): "secret",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil { t.Fatal(err) }
+	}
+	args := toolArgs(t, map[string]interface{}{"root":root, "query":"report", "max_depth":4})
+	value, err := executeAgentTool(context.Background(), "find_files", args)
+	if err != nil { t.Fatalf("find_files failed: %v", err) }
+	result := value.(map[string]interface{})
+	matches := result["matches"].([]searchEntry)
+	if len(matches) != 2 { t.Fatalf("expected 2 safe matches, got %#v", matches) }
+	for _, match := range matches {
+		if strings.Contains(strings.ToLower(match.Path), ".aws") { t.Fatalf("sensitive path leaked into results: %s", match.Path) }
+	}
+}
+
+func TestFindFilesRejectsInvalidQueryAndBoundsDepth(t *testing.T) {
+	root := t.TempDir()
+	if _, err := executeAgentTool(context.Background(), "find_files", toolArgs(t, map[string]interface{}{"root":root, "query":" " })); err == nil {
+		t.Fatal("expected empty query to be rejected")
+	}
+	if maxSearchDepth != 6 { t.Fatalf("unexpected maximum search depth: %d", maxSearchDepth) }
+}
+
+func TestListDrivesAdapter(t *testing.T) {
+	drives, err := enumerateDrives()
+	if err != nil { t.Fatalf("enumerateDrives failed: %v", err) }
+	if len(drives) == 0 { t.Fatal("expected at least one logical drive") }
 }
