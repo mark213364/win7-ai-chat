@@ -27,7 +27,7 @@ func TestAgentRegistryContainsReadOnlyWindowsTools(t *testing.T) {
 			t.Errorf("%s must reject unknown arguments", definition.Function.Name)
 		}
 	}
-	for _, name := range []string{"calculator", "get_current_time", "list_directory", "read_text_file", "list_processes", "list_drives", "find_files"} {
+	for _, name := range []string{"calculator", "get_current_time", "list_directory", "read_text_file", "list_processes", "list_drives", "find_files", "create_text_file", "replace_text_file", "request_close_process"} {
 		if !found[name] { t.Errorf("tool %q is not registered", name) }
 	}
 }
@@ -215,5 +215,17 @@ func TestWriteToolsRejectOversizedAndInvalidText(t *testing.T) {
 	binary := toolArgs(t, map[string]string{"path":path, "content":"bad\x00text"})
 	if _, err := executeCreateTextFile(context.Background(), binary); err == nil {
 		t.Fatal("NUL-containing content must be rejected")
+	}
+}
+
+func TestProcessCloseRequiresApprovalAndValidIdentity(t *testing.T) {
+	args := toolArgs(t, map[string]interface{}{"pid":123, "expected_name":"notepad.exe"})
+	if _, err := executeRegisteredAgentTool(context.Background(), "request_close_process", args); err == nil {
+		t.Fatal("process close must reject execution without approval")
+	}
+	approved := context.WithValue(context.Background(), toolApprovalGrantedKey{}, true)
+	badPID := toolArgs(t, map[string]interface{}{"pid":4, "expected_name":"System"})
+	if _, err := executeRegisteredAgentTool(approved, "request_close_process", badPID); err == nil {
+		t.Fatal("system PID must be rejected")
 	}
 }
