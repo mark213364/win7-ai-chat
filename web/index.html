@@ -169,11 +169,13 @@
 
   <script>
     let messages = [];
+    let appToken = '';
 
     async function loadConfig() {
       try {
         const res = await fetch('/api/config');
         const cfg = await res.json();
+        appToken = cfg.session_token || '';
         document.getElementById('baseUrl').value = cfg.base_url || '';
         document.getElementById('apiKey').value = '';
         document.getElementById('apiKey').placeholder = cfg.api_key_set
@@ -205,7 +207,7 @@
       try {
         const res = await fetch('/api/config/save', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-App-Token': appToken },
           body: JSON.stringify(cfg)
         });
         if (res.ok) {
@@ -262,7 +264,7 @@
 
         const res = await fetch('/api/chat', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-App-Token': appToken },
           body: JSON.stringify(body)
         });
 
