@@ -153,7 +153,8 @@
       </div>
       <div class="form-group">
         <label>API Key</label>
-        <input type="password" id="apiKey" placeholder="sk-...">
+        <input type="password" id="apiKey" placeholder="Введите API Key" autocomplete="new-password">
+        <label style="margin-top:8px;"><input type="checkbox" id="clearApiKey"> Удалить сохранённый ключ</label>
       </div>
       <div class="form-group">
         <label>Модель</label>
@@ -174,7 +175,11 @@
         const res = await fetch('/api/config');
         const cfg = await res.json();
         document.getElementById('baseUrl').value = cfg.base_url || '';
-        document.getElementById('apiKey').value = cfg.api_key || '';
+        document.getElementById('apiKey').value = '';
+        document.getElementById('apiKey').placeholder = cfg.api_key_set
+          ? 'Сохранённый ключ есть — пустое поле оставит его без изменений'
+          : 'Введите API Key';
+        document.getElementById('clearApiKey').checked = false;
         document.getElementById('model').value = cfg.model || '';
       } catch (e) {
         addSystem('Не удалось загрузить настройки');
@@ -194,6 +199,7 @@
       const cfg = {
         base_url: document.getElementById('baseUrl').value.trim(),
         api_key: document.getElementById('apiKey').value.trim(),
+        clear_api_key: document.getElementById('clearApiKey').checked,
         model: document.getElementById('model').value.trim()
       };
       try {
