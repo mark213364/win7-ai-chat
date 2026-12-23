@@ -131,6 +131,18 @@ var agentToolRegistry = map[string]registeredAgentTool{
 		}, "root", "query"), "L0", "filesystem.search",
 		executeFindFiles,
 	),
+	"inspect_signed_program": functionTool(
+		"inspect_signed_program", "Проверяет EXE из Program Files: доверенную Authenticode-подпись и SHA-256. Ничего не запускает.",
+		objectSchema(map[string]interface{}{"path":map[string]interface{}{"type":"string", "description":"Абсолютный путь к EXE в Program Files"}}, "path"),
+		"L0", "program.signature.inspect", executeInspectSignedProgram,
+	),
+	"launch_signed_program": functionTool(
+		"launch_signed_program", "Запускает EXE только из Program Files после повторной проверки Authenticode и совпадения SHA-256. Без аргументов командной строки; требует подтверждения.",
+		objectSchema(map[string]interface{}{
+			"path": map[string]interface{}{"type":"string", "description":"Абсолютный путь к проверенному EXE"},
+			"expected_sha256": map[string]interface{}{"type":"string", "description":"SHA-256 из inspect_signed_program, 64 hex символа"},
+		}, "path", "expected_sha256"), "L2", "process.launch", executeLaunchSignedProgram,
+	),
 	"move_file_to_recycle_bin": functionTool(
 		"move_file_to_recycle_bin", "Перемещает один обычный файл в Корзину Windows; постоянное удаление запрещено. Требует подтверждения.",
 		objectSchema(map[string]interface{}{
@@ -441,6 +453,35 @@ func resolveDeletableFile(raw string) (string, error) {
 		return "", errors.New("файлы-точки повторной обработки Windows запрещены")
 	}
 	return resolved, nil
+}
+
+func executeInspectSignedProgram(ctx context.Context, raw string) (interface{}, error) {
+	var args struct { Path string `json:"path"` }
+	if err := decodeStrictArguments(raw, &args); err != nil { return nil, err }
+	if err := ctx.Err(); err != nil { return nil, err }
+	result, err := inspectSignedProgram(args.Path)
+	if err != nil { return nil, err }
+	return result, nil
+}
+
+func executeLaunchSignedProgram(ctx context.Context, raw string) (interface{}, error) {
+	var args struct {
+		Path string `json:"path"`
+		ExpectedSHA256 string `json:"expected_sha256"`
+	}
+	if err := decodeStrictArguments(raw, &args); err != nil { return nil, err }
+	if len(args.ExpectedSHA256) != 64 {
+		return nil, errors.New("expected_sha256 должен содержать ровно 64 hex символа")
+	}
+	for _, r := range args.ExpectedSHA256 {
+		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')) {
+			return nil, errors.New("expected_sha256 содержит недопустимые символы")
+		}
+	}
+	if err := ctx.Err(); err != nil { return nil, err }
+	pid, actualHash, err := launchSignedProgram(args.Path, strings.ToLower(args.ExpectedSHA256))
+	if err != nil { return nil, err }
+	return map[string]interface{}{"pid":pid, "path":args.Path, "sha256":actualHash, "started":true}, nil
 }
 
 func executeMoveFileToRecycleBin(ctx context.Context, raw string) (interface{}, error) {
