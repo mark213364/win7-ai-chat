@@ -128,6 +128,7 @@ type directoryEntry struct {
 
 const (
 	maxDirectoryEntries = 200
+	maxProcessEntries = 512
 	maxTextFileBytes = 64 * 1024
 )
 
@@ -236,5 +237,5 @@ func executeListProcesses(ctx context.Context, raw string) (interface{}, error) 
 	if err := ctx.Err(); err != nil { return nil, err }
 	processes, err := enumerateProcesses()
 	if err != nil { return nil, err }
-	return map[string]interface{}{"processes":processes, "count":len(processes)}, nil
+	return map[string]interface{}{"processes":processes, "count":len(processes), "truncated":len(processes) >= maxProcessEntries}, nil
 }
