@@ -24,7 +24,7 @@ var content embed.FS
 
 type Config struct {
 	BaseURL string `json:"base_url"`
-	APIKey  string `json:"api_key"`
+	APIKey  string `json:"-"`
 	Model   string `json:"model"`
 }
 
@@ -32,6 +32,7 @@ var (
 	config     Config
 	configLock sync.RWMutex
 	configPath string
+	secretPath string
 )
 
 func init() {
@@ -40,6 +41,7 @@ func init() {
 		exe = "."
 	}
 	configPath = filepath.Join(filepath.Dir(exe), "config.json")
+	secretPath = filepath.Join(filepath.Dir(exe), "api-key.dat")
 	loadConfig()
 }
 
@@ -48,19 +50,68 @@ func loadConfig() {
 	if err != nil {
 		config = Config{
 			BaseURL: "https://api.deepseek.com/v1",
-			APIKey:  "",
 			Model:   "deepseek-chat",
 		}
 		return
 	}
-	_ = json.Unmarshal(data, &config)
+
+	// Read the legacy API key field so existing installations can be migrated.
+	var stored struct {
+		BaseURL string `json:"base_url"`
+		APIKey  string `json:"api_key"`
+		Model   string `json:"model"`
+	}
+	if err := json.Unmarshal(data, &stored); err != nil {
+		log.Printf("Не удалось прочитать config.json: %v", err)
+		return
+	}
+	config = Config{BaseURL: stored.BaseURL, Model: stored.Model, APIKey: stored.APIKey}
+
+	if encrypted, err := os.ReadFile(secretPath); err == nil {
+		plain, decryptErr := unprotectSecret(encrypted)
+		if decryptErr != nil {
+			log.Printf("Не удалось расшифровать API-ключ: %v", decryptErr)
+			config.APIKey = ""
+		} else {
+			config.APIKey = string(plain)
+		}
+	} else if config.APIKey != "" {
+		// One-time migration from the old plaintext config.json format.
+		if err := saveConfig(); err != nil {
+			log.Printf("Не удалось защитить старый API-ключ: %v", err)
+		}
+	}
 }
 
 func saveConfig() error {
 	configLock.RLock()
-	defer configLock.RUnlock()
-	data, _ := json.MarshalIndent(config, "", "  ")
-	return os.WriteFile(configPath, data, 0644)
+	snapshot := config
+	configLock.RUnlock()
+
+	if snapshot.APIKey != "" {
+		encrypted, err := protectSecret([]byte(snapshot.APIKey))
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(secretPath, encrypted, 0600); err != nil {
+			return err
+		}
+	} else {
+		if err := os.Remove(secretPath); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+
+	// Keep credentials out of the ordinary settings file.
+	stored := struct {
+		BaseURL string `json:"base_url"`
+		Model   string `json:"model"`
+	}{BaseURL: snapshot.BaseURL, Model: snapshot.Model}
+	data, err := json.MarshalIndent(stored, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(configPath, data, 0600)
 }
 
 func startServer() (string, error) {
