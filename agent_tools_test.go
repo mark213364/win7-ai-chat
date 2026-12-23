@@ -96,3 +96,34 @@ func TestUnknownAgentToolIsRejected(t *testing.T) {
 		t.Fatal("unknown tool must not execute")
 	}
 }
+
+func TestListDirectoryEnforcesEntryLimit(t *testing.T) {
+	dir := t.TempDir()
+	for i := 0; i < maxDirectoryEntries+25; i++ {
+		name := filepath.Join(dir, fmt.Sprintf("file-%03d.txt", i))
+		if err := os.WriteFile(name, []byte("x"), 0600); err != nil { t.Fatal(err) }
+	}
+	value, err := executeAgentTool(context.Background(), "list_directory", toolArgs(t, map[string]string{"path":dir}))
+	if err != nil { t.Fatalf("list_directory failed: %v", err) }
+	result := value.(map[string]interface{})
+	entries := result["entries"].([]directoryEntry)
+	if len(entries) != maxDirectoryEntries || result["truncated"] != true {
+		t.Fatalf("expected capped result with truncated=true, got %d entries and %#v", len(entries), result["truncated"])
+	}
+}
+
+func TestSensitiveWindowsAndCredentialPathsAreBlocked(t *testing.T) {
+	paths := []string{
+		"C:/Windows/System32/config/SAM",
+		"C:/Windows/SysWOW64/example.dll",
+		"C:/Users/test/AppData/Roaming/Microsoft/Credentials/blob",
+		"C:/Users/test/.aws/credentials",
+		"C:/Users/test/Google/Chrome/User Data/Default/Login Data",
+		"/Users/test/.env.local",
+		"/Users/test/config.json",
+		"/Users/test/private.pem",
+	}
+	for _, path := range paths {
+		if !isSensitivePath(path) { t.Errorf("expected sensitive path to be blocked: %s", path) }
+	}
+}
