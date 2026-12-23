@@ -115,7 +115,11 @@ func executeRegisteredAgentTool(ctx context.Context, name, rawArgs string) (inte
 	if err := ctx.Err(); err != nil { return nil, err }
 	tool, ok := agentToolRegistry[name]
 	if !ok { return nil, fmt.Errorf("инструмент %q не зарегистрирован", name) }
-	if tool.risk != "L0" { return nil, fmt.Errorf("инструмент %q заблокирован политикой: требуется подтверждение", name) }
+	if tool.risk != "L0" {
+		if approved, _ := ctx.Value(toolApprovalGrantedKey{}).(bool); !approved {
+			return nil, fmt.Errorf("инструмент %q заблокирован политикой: требуется подтверждение", name)
+		}
+	}
 	return tool.execute(ctx, rawArgs)
 }
 
