@@ -35,6 +35,8 @@
     .btn.secondary { background: #7f8c8d; }
     .btn.secondary:hover { background: #636e72; }
     .btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    .btn.danger { background: #c0392b; }
+    .btn.danger:hover { background: #a93226; }
 
     #chat {
       flex: 1;
@@ -141,6 +143,7 @@
 
   <div id="input-area">
     <textarea id="message" placeholder="Введите сообщение..." rows="1"></textarea>
+    <button class="btn danger" id="stopBtn" onclick="stopAgent()" disabled>Стоп</button>
     <button class="btn" id="sendBtn" onclick="sendMessage()">Отправить</button>
   </div>
 
@@ -170,6 +173,7 @@
   <script>
     let messages = [];
     let appToken = '';
+    let currentRunID = '';
 
     async function loadConfig() {
       try {
@@ -246,44 +250,66 @@
     async function sendMessage() {
       const input = document.getElementById('message');
       const text = input.value.trim();
-      if (!text) return;
+      if (!text || currentRunID) return;
 
       input.value = '';
       addMessage('user', text);
 
       const sendBtn = document.getElementById('sendBtn');
+      const stopBtn = document.getElementById('stopBtn');
       sendBtn.disabled = true;
       sendBtn.textContent = 'Думаю...';
+      stopBtn.disabled = false;
+      currentRunID = Date.now().toString(36) + Math.random().toString(36).slice(2);
 
       try {
         const body = {
-          model: document.getElementById('model').value || 'deepseek-chat',
-          messages: messages,
-          stream: false
+          run_id: currentRunID,
+          max_steps: 5,
+          messages: messages
         };
-
-        const res = await fetch('/api/chat', {
+        const res = await fetch('/api/agent/run', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-App-Token': appToken },
           body: JSON.stringify(body)
         });
-
-        const data = await res.json();
+        let data;
+        try { data = await res.json(); }
+        catch (_) { data = { error: 'Сервер вернул некорректный ответ' }; }
 
         if (!res.ok) {
-          const err = data.error || data.message || JSON.stringify(data);
-          addSystem('Ошибка: ' + err);
+          addSystem(data.stopped ? 'Агент остановлен.' : 'Ошибка агента: ' + (data.error || JSON.stringify(data)));
         } else {
-          const reply = data.choices && data.choices[0] && data.choices[0].message
-            ? data.choices[0].message.content
-            : 'Пустой ответ';
-          addMessage('assistant', reply);
+          addMessage('assistant', data.reply || 'Пустой ответ');
+          if (data.tool_calls > 0) {
+            addSystem('Шагов агента: ' + data.steps + '; вызовов инструментов: ' + data.tool_calls);
+          }
         }
       } catch (e) {
         addSystem('Ошибка сети: ' + e.message);
       } finally {
+        currentRunID = '';
         sendBtn.disabled = false;
         sendBtn.textContent = 'Отправить';
+        stopBtn.disabled = true;
+      }
+    }
+
+    async function stopAgent() {
+      if (!currentRunID) return;
+      const runID = currentRunID;
+      const stopBtn = document.getElementById('stopBtn');
+      stopBtn.disabled = true;
+      try {
+        const res = await fetch('/api/agent/stop', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-App-Token': appToken },
+          body: JSON.stringify({ run_id: runID })
+        });
+        if (res.ok) addSystem('Отправлена команда остановки агента.');
+        else addSystem('Не удалось остановить агента: активный запрос уже завершён.');
+      } catch (e) {
+        addSystem('Ошибка остановки: ' + e.message);
       }
     }
 
