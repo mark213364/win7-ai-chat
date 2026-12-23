@@ -27,7 +27,7 @@ func TestAgentRegistryContainsReadOnlyWindowsTools(t *testing.T) {
 			t.Errorf("%s must reject unknown arguments", definition.Function.Name)
 		}
 	}
-	for _, name := range []string{"calculator", "get_current_time", "list_directory", "read_text_file", "list_processes", "list_drives", "find_files", "create_text_file", "replace_text_file", "request_close_process"} {
+	for _, name := range []string{"calculator", "get_current_time", "list_directory", "read_text_file", "list_processes", "list_drives", "find_files", "create_text_file", "replace_text_file", "request_close_process", "move_file_to_recycle_bin"} {
 		if !found[name] { t.Errorf("tool %q is not registered", name) }
 	}
 }
@@ -215,6 +215,29 @@ func TestWriteToolsRejectOversizedAndInvalidText(t *testing.T) {
 	binary := toolArgs(t, map[string]string{"path":path, "content":"bad\x00text"})
 	if _, err := executeCreateTextFile(context.Background(), binary); err == nil {
 		t.Fatal("NUL-containing content must be rejected")
+	}
+}
+
+func TestRecycleBinToolRequiresApprovalAndValidatesTarget(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "remove-me.txt")
+	if err := os.WriteFile(path, []byte("temporary"), 0600); err != nil { t.Fatal(err) }
+	args := toolArgs(t, map[string]string{"path":path})
+	if _, err := executeRegisteredAgentTool(context.Background(), "move_file_to_recycle_bin", args); err == nil {
+		t.Fatal("recycle-bin operation must reject execution without approval")
+	}
+	resolved, err := resolveDeletableFile(path)
+	if err != nil { t.Fatalf("safe regular file should be accepted: %v", err) }
+	if resolved != path { t.Fatalf("unexpected resolved path: %q", resolved) }
+	if _, err := resolveDeletableFile(dir); err == nil {
+		t.Fatal("directories must not be accepted")
+	}
+	if _, err := resolveDeletableFile(filepath.Join(dir, ".env")); err == nil {
+		t.Fatal("sensitive paths must be rejected")
+	}
+	link := filepath.Join(dir, "link.txt")
+	if err := os.Symlink(path, link); err == nil {
+		if _, err := resolveDeletableFile(link); err == nil { t.Fatal("symlinks must be rejected") }
 	}
 }
 
