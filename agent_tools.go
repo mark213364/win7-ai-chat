@@ -1,0 +1,234 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+type registeredAgentTool struct {
+	definition agentToolDefinition
+	risk       string
+	permission string
+	execute    func(context.Context, string) (interface{}, error)
+}
+
+func objectSchema(properties map[string]interface{}, required ...string) map[string]interface{} {
+	schema := map[string]interface{}{
+		"type": "object",
+		"properties": properties,
+		"additionalProperties": false,
+	}
+	if len(required) > 0 {
+		schema["required"] = required
+	}
+	return schema
+}
+
+func functionTool(name, description string, schema map[string]interface{}, risk, permission string, execute func(context.Context, string) (interface{}, error)) registeredAgentTool {
+	return registeredAgentTool{
+		definition: agentToolDefinition{
+			Type: "function",
+			Function: agentFunctionSchema{Name: name, Description: description, Parameters: schema},
+		},
+		risk: risk, permission: permission, execute: execute,
+	}
+}
+
+// The registry is the single source of truth for provider schemas, policy metadata
+// and execution handlers. All currently registered tools are read-only (L0).
+var agentToolRegistry = map[string]registeredAgentTool{
+	"get_current_time": functionTool(
+		"get_current_time", "Возвращает текущие локальные дату и время компьютера.",
+		objectSchema(map[string]interface{}{}), "L0", "system.time.read",
+		func(ctx context.Context, raw string) (interface{}, error) {
+			var args map[string]interface{}
+			if err := decodeStrictArguments(raw, &args); err != nil { return nil, err }
+			if args == nil || len(args) != 0 { return nil, errors.New("инструмент не принимает аргументы и ожидает пустой объект") }
+			if err := ctx.Err(); err != nil { return nil, err }
+			return map[string]string{"local_time": time.Now().Format(time.RFC3339)}, nil
+		},
+	),
+	"calculator": functionTool(
+		"calculator", "Выполняет одно арифметическое действие над двумя числами.",
+		objectSchema(map[string]interface{}{
+			"operation": map[string]interface{}{"type":"string", "enum":[]string{"add","subtract","multiply","divide"}},
+			"a": map[string]interface{}{"type":"number"},
+			"b": map[string]interface{}{"type":"number"},
+		}, "operation", "a", "b"), "L0", "math.calculate",
+		func(ctx context.Context, raw string) (interface{}, error) {
+			var args struct { Operation string `json:"operation"`; A *float64 `json:"a"`; B *float64 `json:"b"` }
+			if err := decodeStrictArguments(raw, &args); err != nil { return nil, err }
+			if args.A == nil || args.B == nil { return nil, errors.New("для calculator обязательны числовые аргументы a и b") }
+			a, b := *args.A, *args.B
+			if math.IsNaN(a) || math.IsInf(a, 0) || math.IsNaN(b) || math.IsInf(b, 0) { return nil, errors.New("аргументы должны быть конечными числами") }
+			var value float64
+			switch args.Operation {
+			case "add": value = a+b
+			case "subtract": value = a-b
+			case "multiply": value = a*b
+			case "divide":
+				if b == 0 { return nil, errors.New("деление на ноль") }
+				value = a/b
+			default: return nil, errors.New("неизвестная операция")
+			}
+			if math.IsNaN(value) || math.IsInf(value, 0) { return nil, errors.New("результат выходит за допустимый диапазон") }
+			if err := ctx.Err(); err != nil { return nil, err }
+			return map[string]interface{}{"result":value}, nil
+		},
+	),
+	"list_directory": functionTool(
+		"list_directory", "Показывает имена и метаданные файлов и папок в указанной абсолютной директории. Содержимое файлов не читает; чувствительные области скрыты.",
+		objectSchema(map[string]interface{}{"path":map[string]interface{}{"type":"string", "description":"Абсолютный путь к папке"}},"path"),
+		"L0", "filesystem.metadata.read", executeListDirectory,
+	),
+	"read_text_file": functionTool(
+		"read_text_file", "Читает небольшой текстовый файл (до 64 КиБ). Секретные файлы, системные хранилища и бинарные данные запрещены.",
+		objectSchema(map[string]interface{}{"path":map[string]interface{}{"type":"string", "description":"Абсолютный путь к текстовому файлу"}},"path"),
+		"L0", "filesystem.content.read", executeReadTextFile,
+	),
+	"list_processes": functionTool(
+		"list_processes", "Показывает список процессов: PID, PID родителя и имя исполняемого файла. Не открывает процессы и не меняет их состояние.",
+		objectSchema(map[string]interface{}{}), "L0", "process.metadata.read", executeListProcesses,
+	),
+}
+
+func availableAgentTools() []agentToolDefinition {
+	names := make([]string, 0, len(agentToolRegistry))
+	for name := range agentToolRegistry { names = append(names, name) }
+	sort.Strings(names)
+	definitions := make([]agentToolDefinition, 0, len(names))
+	for _, name := range names { definitions = append(definitions, agentToolRegistry[name].definition) }
+	return definitions
+}
+
+func executeRegisteredAgentTool(ctx context.Context, name, rawArgs string) (interface{}, error) {
+	if len(rawArgs) > 16*1024 { return nil, errors.New("аргументы инструмента превышают допустимый размер") }
+	if err := ctx.Err(); err != nil { return nil, err }
+	tool, ok := agentToolRegistry[name]
+	if !ok { return nil, fmt.Errorf("инструмент %q не зарегистрирован", name) }
+	if tool.risk != "L0" { return nil, fmt.Errorf("инструмент %q заблокирован политикой: требуется подтверждение", name) }
+	return tool.execute(ctx, rawArgs)
+}
+
+type directoryEntry struct {
+	Name string `json:"name"`
+	Kind string `json:"kind"`
+	Size int64 `json:"size"`
+	Modified string `json:"modified"`
+}
+
+const (
+	maxDirectoryEntries = 200
+	maxTextFileBytes = 64 * 1024
+)
+
+func resolveReadablePath(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > 4096 { return "", errors.New("путь пустой или слишком длинный") }
+	if !filepath.IsAbs(raw) { return "", errors.New("требуется абсолютный путь") }
+	absolute, err := filepath.Abs(filepath.Clean(raw))
+	if err != nil { return "", errors.New("не удалось нормализовать путь") }
+	resolved, err := filepath.EvalSymlinks(absolute)
+	if err != nil { return "", fmt.Errorf("путь недоступен: %w", err) }
+	if isSensitivePath(resolved) { return "", errors.New("доступ к этой системной или чувствительной области запрещён") }
+	return resolved, nil
+}
+
+func isSensitivePath(path string) bool {
+	clean := strings.ToLower(filepath.Clean(path))
+	base := strings.ToLower(filepath.Base(clean))
+	blockedNames := map[string]bool{
+		".ssh":true, ".gnupg":true, ".aws":true, ".azure":true,
+		".env":true, "id_rsa":true, "id_ed25519":true, "api-key.dat":true,
+		"credentials":true, "login data":true, "cookies":true, "web data":true,
+		"local state":true, "key4.db":true, "logins.json":true,
+		"system volume information":true, "$recycle.bin":true,
+		"wallet.dat":true, "secrets":true,
+	}
+	if blockedNames[base] { return true }
+	ext := strings.ToLower(filepath.Ext(base))
+	switch ext {
+	case ".pem", ".key", ".p12", ".pfx", ".kdbx":
+		return true
+	}
+	parts := strings.FieldsFunc(clean, func(r rune) bool { return r == '\\' || r == '/' })
+	for i, part := range parts {
+		if part == "system32" && i > 0 && parts[i-1] == "windows" { return true }
+		if part == "config" && i > 1 && parts[i-1] == "system32" && parts[i-2] == "windows" { return true }
+		if part == "microsoft\\crypto" || part == "microsoft/crypto" { return true }
+		if part == "login data" || part == "cookies" || part == "web data" { return true }
+	}
+	return false
+}
+
+func executeListDirectory(ctx context.Context, raw string) (interface{}, error) {
+	var args struct { Path string `json:"path"` }
+	if err := decodeStrictArguments(raw, &args); err != nil { return nil, err }
+	if args.Path == "" { return nil, errors.New("не указан path") }
+	path, err := resolveReadablePath(args.Path)
+	if err != nil { return nil, err }
+	info, err := os.Stat(path)
+	if err != nil { return nil, err }
+	if !info.IsDir() { return nil, errors.New("указанный путь не является папкой") }
+	items, err := os.ReadDir(path)
+	if err != nil { return nil, err }
+	entries := make([]directoryEntry, 0, minInt(len(items), maxDirectoryEntries))
+	truncated := false
+	for _, item := range items {
+		if err := ctx.Err(); err != nil { return nil, err }
+		child := filepath.Join(path, item.Name())
+		if isSensitivePath(child) { continue }
+		if len(entries) >= maxDirectoryEntries { truncated = true; break }
+		entry := directoryEntry{Name:item.Name(), Kind:"file"}
+		if item.IsDir() { entry.Kind = "directory" }
+		if item.Type()&os.ModeSymlink != 0 { entry.Kind = "symlink" }
+		if fileInfo, statErr := item.Info(); statErr == nil {
+			entry.Size = fileInfo.Size()
+			entry.Modified = fileInfo.ModTime().Format(time.RFC3339)
+		}
+		entries = append(entries, entry)
+	}
+	return map[string]interface{}{"path":path, "entries":entries, "truncated":truncated}, nil
+}
+
+func executeReadTextFile(ctx context.Context, raw string) (interface{}, error) {
+	var args struct { Path string `json:"path"` }
+	if err := decodeStrictArguments(raw, &args); err != nil { return nil, err }
+	if args.Path == "" { return nil, errors.New("не указан path") }
+	path, err := resolveReadablePath(args.Path)
+	if err != nil { return nil, err }
+	info, err := os.Stat(path)
+	if err != nil { return nil, err }
+	if !info.Mode().IsRegular() { return nil, errors.New("разрешено читать только обычные файлы") }
+	if info.Size() > maxTextFileBytes { return nil, fmt.Errorf("файл больше лимита %d байт", maxTextFileBytes) }
+	file, err := os.Open(path)
+	if err != nil { return nil, err }
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, maxTextFileBytes+1))
+	if err != nil { return nil, err }
+	if len(data) > maxTextFileBytes { return nil, errors.New("файл превысил допустимый размер при чтении") }
+	if !utf8.Valid(data) || strings.IndexByte(string(data), 0) >= 0 { return nil, errors.New("файл не распознан как безопасный UTF-8 текст") }
+	if err := ctx.Err(); err != nil { return nil, err }
+	return map[string]interface{}{"path":path, "content":string(data), "bytes":len(data)}, nil
+}
+
+func minInt(a, b int) int { if a < b { return a }; return b }
+
+func executeListProcesses(ctx context.Context, raw string) (interface{}, error) {
+	var args map[string]interface{}
+	if err := decodeStrictArguments(raw, &args); err != nil { return nil, err }
+	if args == nil || len(args) != 0 { return nil, errors.New("инструмент не принимает аргументы и ожидает пустой объект") }
+	if err := ctx.Err(); err != nil { return nil, err }
+	processes, err := enumerateProcesses()
+	if err != nil { return nil, err }
+	return map[string]interface{}{"processes":processes, "count":len(processes)}, nil
+}
