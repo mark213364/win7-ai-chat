@@ -95,6 +95,19 @@ var agentToolRegistry = map[string]registeredAgentTool{
 		objectSchema(map[string]interface{}{"path":map[string]interface{}{"type":"string", "description":"Абсолютный путь к текстовому файлу"}},"path"),
 		"L0", "filesystem.content.read", executeReadTextFile,
 	),
+	"list_drives": functionTool(
+		"list_drives", "Перечисляет доступные логические диски компьютера без чтения их содержимого.",
+		objectSchema(map[string]interface{}{}), "L0", "filesystem.drives.read",
+		func(ctx context.Context, raw string) (interface{}, error) {
+			var args map[string]interface{}
+			if err := decodeStrictArguments(raw, &args); err != nil { return nil, err }
+			if args == nil || len(args) != 0 { return nil, errors.New("инструмент не принимает аргументы") }
+			if err := ctx.Err(); err != nil { return nil, err }
+			drives, err := enumerateDrives()
+			if err != nil { return nil, err }
+			return map[string]interface{}{"drives": drives, "count": len(drives)}, nil
+		},
+	),
 	"list_processes": functionTool(
 		"list_processes", "Показывает список процессов: PID, PID родителя и имя исполняемого файла. Не открывает процессы и не меняет их состояние.",
 		objectSchema(map[string]interface{}{}), "L0", "process.metadata.read", executeListProcesses,
