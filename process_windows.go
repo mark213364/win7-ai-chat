@@ -15,6 +15,8 @@ type processInfo struct {
 	Name string `json:"name"`
 }
 
+const maxProcessEntries = 512
+
 type processEntry32 struct {
 	Size uint32
 	Usage uint32
@@ -57,6 +59,7 @@ func enumerateProcesses() ([]processInfo, error) {
 			ParentPID:entry.ParentProcessID,
 			Name:syscall.UTF16ToString(entry.ExeFile[:]),
 		})
+		if len(processes) >= maxProcessEntries { break }
 		entry.Size = uint32(unsafe.Sizeof(processEntry32{}))
 		ok, _, callErr = process32NextW.Call(handle, uintptr(unsafe.Pointer(&entry)))
 		if ok == 0 {
