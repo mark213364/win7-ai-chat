@@ -131,6 +131,13 @@ var agentToolRegistry = map[string]registeredAgentTool{
 		}, "root", "query"), "L0", "filesystem.search",
 		executeFindFiles,
 	),
+	"request_close_process": functionTool(
+		"request_close_process", "Просит приложение закрыть свои окна штатным сообщением WM_CLOSE. Не завершает процесс принудительно; требует подтверждения.",
+		objectSchema(map[string]interface{}{
+			"pid": map[string]interface{}{"type":"integer", "minimum":5},
+			"expected_name": map[string]interface{}{"type":"string", "description":"Имя процесса из list_processes для защиты от повторного использования PID"},
+		}, "pid", "expected_name"), "L2", "process.window.close", executeRequestCloseProcess,
+	),
 	"list_processes": functionTool(
 		"list_processes", "Показывает список процессов: PID, PID родителя и имя исполняемого файла. Не открывает процессы и не меняет их состояние.",
 		objectSchema(map[string]interface{}{}), "L0", "process.metadata.read", executeListProcesses,
@@ -401,6 +408,21 @@ func executeFindFiles(ctx context.Context, raw string) (interface{}, error) {
 }
 
 func minInt(a, b int) int { if a < b { return a }; return b }
+
+func executeRequestCloseProcess(ctx context.Context, raw string) (interface{}, error) {
+	var args struct {
+		PID uint32 `json:"pid"`
+		ExpectedName string `json:"expected_name"`
+	}
+	if err := decodeStrictArguments(raw, &args); err != nil { return nil, err }
+	if args.PID < 5 || strings.TrimSpace(args.ExpectedName) == "" || len(args.ExpectedName) > 260 {
+		return nil, errors.New("требуются допустимый PID и ожидаемое имя процесса")
+	}
+	if err := ctx.Err(); err != nil { return nil, err }
+	count, err := requestProcessClose(args.PID, args.ExpectedName)
+	if err != nil { return nil, err }
+	return map[string]interface{}{"pid":args.PID, "windows_notified":count, "method":"WM_CLOSE", "forced":false}, nil
+}
 
 func executeListProcesses(ctx context.Context, raw string) (interface{}, error) {
 	var args map[string]interface{}
