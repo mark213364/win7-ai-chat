@@ -104,6 +104,22 @@ func recentAuditEvents(limit int) []AuditEvent {
 
 func initializeAuditPath(executableDir string) {
 	auditMu.Lock()
+	defer auditMu.Unlock()
 	auditPath = filepath.Join(executableDir, "audit.jsonl")
-	auditMu.Unlock()
+	file, err := os.Open(auditPath)
+	if err != nil { return }
+	defer file.Close()
+	loaded := make([]AuditEvent, 0, maxAuditEvents)
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 4096), 64*1024)
+	for scanner.Scan() {
+		var event AuditEvent
+		if json.Unmarshal(scanner.Bytes(), &event) == nil {
+			loaded = append(loaded, event)
+			if len(loaded) > maxAuditEvents {
+				loaded = loaded[1:]
+			}
+		}
+	}
+	auditEvents = loaded
 }
