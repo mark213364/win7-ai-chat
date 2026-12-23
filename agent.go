@@ -68,8 +68,10 @@ func executeAgentTool(ctx context.Context, name, rawArgs string) (interface{}, e
 		return nil, fmt.Errorf("инструмент %q не зарегистрирован", name)
 	}
 	if tool.risk != "L0" {
-		recordToolAudit(ctx, tool, name, "blocked", started, true)
-		return nil, fmt.Errorf("инструмент %q заблокирован политикой: требуется подтверждение", name)
+		if approvalErr := requestToolApproval(ctx, tool, name, rawArgs); approvalErr != nil {
+			recordToolAudit(ctx, tool, name, "approval_denied", started, true)
+			return nil, approvalErr
+		}
 	}
 	value, err := executeRegisteredAgentTool(ctx, name, rawArgs)
 	status := "success"
