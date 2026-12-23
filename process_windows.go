@@ -15,8 +15,6 @@ type processInfo struct {
 	Name string `json:"name"`
 }
 
-const maxProcessEntries = 512
-
 type processEntry32 struct {
 	Size uint32
 	Usage uint32
