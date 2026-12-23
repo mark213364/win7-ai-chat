@@ -3,12 +3,29 @@
 
 package main
 
-import "errors"
+import ("errors"; "os"; "path/filepath"; "strings")
 
 type processInfo struct {
 	PID uint32 `json:"pid"`
 	ParentPID uint32 `json:"parent_pid"`
 	Name string `json:"name"`
+}
+
+func inspectSignedProgram(path string) (interface{}, error) {
+	return nil, errors.New("проверка Authenticode доступна только в Windows")
+}
+
+func launchSignedProgram(path, expectedHash string) (int, string, error) {
+	return 0, "", errors.New("запуск программ доступен только в Windows")
+}
+
+func pathWithinRoots(path string, roots []string) bool {
+	for _, root := range roots {
+		rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(path))
+		if err != nil { continue }
+		if rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))) { return true }
+	}
+	return false
 }
 
 func enumerateProcesses() ([]processInfo, error) {
