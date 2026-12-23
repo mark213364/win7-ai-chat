@@ -108,6 +108,10 @@ func TestAgentHonorsCancellation(t *testing.T) {
 		t.Fatal("provider request did not start")
 	}
 	cancel()
+	// Always release the test handler: cancellation of the outbound request
+	// does not guarantee that the server-side handler context is observed
+	// before httptest.Server.Close waits for active connections.
+	close(releaseHandler)
 	select {
 	case err := <-done:
 		if err == nil {
@@ -116,5 +120,4 @@ func TestAgentHonorsCancellation(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("agent did not stop after cancellation")
 	}
-	close(releaseHandler)
 }
