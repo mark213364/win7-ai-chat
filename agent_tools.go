@@ -182,15 +182,18 @@ func executeListDirectory(ctx context.Context, raw string) (interface{}, error) 
 	info, err := os.Stat(path)
 	if err != nil { return nil, err }
 	if !info.IsDir() { return nil, errors.New("указанный путь не является папкой") }
-	items, err := os.ReadDir(path)
+	directory, err := os.Open(path)
 	if err != nil { return nil, err }
-	entries := make([]directoryEntry, 0, minInt(len(items), maxDirectoryEntries))
-	truncated := false
+	defer directory.Close()
+	items, err := directory.ReadDir(maxDirectoryEntries + 1)
+	if err != nil { return nil, err }
+	truncated := len(items) > maxDirectoryEntries
+	if truncated { items = items[:maxDirectoryEntries] }
+	entries := make([]directoryEntry, 0, len(items))
 	for _, item := range items {
 		if err := ctx.Err(); err != nil { return nil, err }
 		child := filepath.Join(path, item.Name())
 		if isSensitivePath(child) { continue }
-		if len(entries) >= maxDirectoryEntries { truncated = true; break }
 		entry := directoryEntry{Name:item.Name(), Kind:"file"}
 		if item.IsDir() { entry.Kind = "directory" }
 		if item.Type()&os.ModeSymlink != 0 { entry.Kind = "symlink" }
