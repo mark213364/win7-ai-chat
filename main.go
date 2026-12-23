@@ -265,6 +265,12 @@ func startServer() (string, error) {
 			http.Error(w, "run_id already active", http.StatusConflict)
 			return
 		}
+		if len(activeAgents) > 0 {
+			agentLock.Unlock()
+			cancel()
+			http.Error(w, "another agent run is already active", http.StatusConflict)
+			return
+		}
 		activeAgents[input.RunID] = cancel
 		agentLock.Unlock()
 		defer func() {
