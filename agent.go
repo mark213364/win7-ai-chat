@@ -72,6 +72,7 @@ func executeAgentTool(ctx context.Context, name, rawArgs string) (interface{}, e
 			recordToolAudit(ctx, tool, name, "approval_denied", started, true)
 			return nil, approvalErr
 		}
+		ctx = context.WithValue(ctx, toolApprovalGrantedKey{}, true)
 	}
 	value, err := executeRegisteredAgentTool(ctx, name, rawArgs)
 	status := "success"
