@@ -242,6 +242,46 @@ func startServer() (string, error) {
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{"events": recentAuditEvents(100)})
 	})
 
+	mux.HandleFunc("/api/approvals", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-App-Token") != sessionToken {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"approvals": listPendingApprovals()})
+	})
+
+	mux.HandleFunc("/api/approvals/decision", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-App-Token") != sessionToken {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 4096)
+		var input struct {
+			ID string `json:"id"`
+			Approved bool `json:"approved"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.ID == "" {
+			http.Error(w, "invalid approval decision", http.StatusBadRequest)
+			return
+		}
+		if err := decideToolApproval(input.ID, input.Approved); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+
 	mux.HandleFunc("/api/agent/run", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-App-Token") != sessionToken {
 			http.Error(w, "forbidden", http.StatusForbidden)
